@@ -3,12 +3,13 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Probability Paradise</title>
+    <title>Probability Inc.</title>
     <link rel="stylesheet" href="styles.css">
+    <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
 </head>
 <body>
     <header>
-        <h1>Probability Paradise</h1>
+        <h1>Probability Inc.</h1>
         <div class="stats">
             <span>Balance: <span id="balance">1000</span> coins</span>
             <span>Total Plays: <span id="totalPlays">0</span></span>
@@ -63,11 +64,68 @@
                 </div>
             </div>
         </section>
+
+        <section id="portfolio" class="glass-effect">
+            <h2>Portfolio Performance</h2>
+            <div class="portfolio-container">
+                <canvas id="portfolioChart"></canvas>
+                <div class="chart-legend">
+                    <div class="legend-item">
+                        <span class="legend-color balance"></span>
+                        <span>Balance</span>
+                    </div>
+                    <div class="legend-item">
+                        <span class="legend-color profit"></span>
+                        <span>Net Profit/Loss</span>
+                    </div>
+                </div>
+            </div>
+        </section>
+
+        <section id="autoplay" class="glass-effect">
+            <h2>Auto-Play System</h2>
+            <div class="autoplay-container">
+                <div class="autoplay-info">
+                    <div class="clicks-package">
+                        <h3>Purchase Auto-Clicks</h3>
+                        <div class="package-selector">
+                            <button class="package-btn" data-clicks="100">100 Clicks</button>
+                            <button class="package-btn" data-clicks="500">500 Clicks</button>
+                            <button class="package-btn" data-clicks="1000">1000 Clicks</button>
+                            <button class="package-btn custom">Custom</button>
+                        </div>
+                        <div class="custom-amount" style="display: none;">
+                            <input type="number" id="customClicks" min="10" step="10" placeholder="Enter clicks">
+                            <button id="confirmCustom">Confirm</button>
+                        </div>
+                    </div>
+                    <div class="price-info">
+                        <p>Selected: <span id="selectedClicks">0</span> clicks</p>
+                        <p>Price per click: <span id="pricePerClick">0</span> coins</p>
+                        <p>Total price: <span id="totalPrice">0</span> coins</p>
+                        <p class="discount-text">Discount: <span id="discountAmount">0</span>%</p>
+                    </div>
+                </div>
+                <div class="autoplay-controls">
+                    <button id="purchaseAutoplay" class="glow-effect">Purchase Auto-Clicks</button>
+                    <div class="autoplay-status">
+                        <p>Remaining clicks: <span id="remainingClicks">0</span></p>
+                        <p>Auto-play speed: <input type="range" id="playSpeed" min="1" max="10" value="5"> 
+                        <span id="speedValue">1 click/sec</span></p>
+                    </div>
+                </div>
+            </div>
+        </section>
     </main>
 
-    <footer>
-        <p>⚠️ Virtual currency only - No real money involved</p>
-        <p>&copy; 2025 Probability Paradise. Play responsibly.</p>
+    <footer id="footer" class="footer-visible">
+        <div class="footer-content">
+            <div class="footer-text">
+                <p>⚠️ Virtual currency only - No real money involved</p>
+        <p>&copy; Probability Inc. Play responsibly. Nah, jk.</p>
+            </div>
+            <button id="closeFooter" class="close-footer">×</button>
+        </div>
     </footer>
 
     <script src="script.js"></script>

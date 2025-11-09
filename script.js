@@ -1,4 +1,105 @@
 document.addEventListener('DOMContentLoaded', () => {
+    // Portfolio tracking
+    let portfolioData = {
+        labels: [],
+        balance: [],
+        profit: [],
+        playCount: 0
+    };
+
+    // Initialize chart
+    const ctx = document.getElementById('portfolioChart').getContext('2d');
+    const portfolioChart = new Chart(ctx, {
+        type: 'line',
+        data: {
+            labels: portfolioData.labels,
+            datasets: [
+                {
+                    label: 'Balance',
+                    data: portfolioData.balance,
+                    borderColor: '#00ff88',
+                    backgroundColor: 'rgba(0, 255, 136, 0.1)',
+                    tension: 0.4,
+                    fill: true
+                },
+                {
+                    label: 'Net Profit/Loss',
+                    data: portfolioData.profit,
+                    borderColor: '#ff6b6b',
+                    backgroundColor: 'rgba(255, 107, 107, 0.1)',
+                    tension: 0.4,
+                    fill: true
+                }
+            ]
+        },
+        options: {
+            responsive: true,
+            maintainAspectRatio: false,
+            animation: {
+                duration: 0
+            },
+            scales: {
+                y: {
+                    grid: {
+                        color: 'rgba(255, 255, 255, 0.1)'
+                    },
+                    ticks: {
+                        color: '#8686ac'
+                    }
+                },
+                x: {
+                    grid: {
+                        color: 'rgba(255, 255, 255, 0.1)'
+                    },
+                    ticks: {
+                        color: '#8686ac'
+                    }
+                }
+            },
+            plugins: {
+                legend: {
+                    display: false
+                }
+            }
+        }
+    });
+
+    // Auto-play state
+    let autoPlayState = {
+        remainingClicks: 0,
+        isPlaying: false,
+        interval: null,
+        speed: 1000, // milliseconds between clicks
+        betAmount: 10 // Store the bet amount for auto-play
+    };
+
+    // Pricing configuration
+    const pricing = {
+        basePrice: 5, // coins per click
+        getDiscount: (clicks) => {
+            if (clicks >= 1000) return 0.15;      // 15% discount
+            else if (clicks >= 500) return 0.10;   // 10% discount
+            else if (clicks >= 100) return 0.05;   // 5% discount
+            return 0;
+        },
+        calculatePrice: (clicks) => {
+            const discount = pricing.getDiscount(clicks);
+            const baseTotal = clicks * pricing.basePrice;
+            return Math.floor(baseTotal * (1 - discount));
+        }
+    };
+
+    // Footer close functionality
+    const footer = document.getElementById('footer');
+    const closeFooterBtn = document.getElementById('closeFooter');
+    
+    closeFooterBtn.addEventListener('click', () => {
+        footer.classList.remove('footer-visible');
+        setTimeout(() => {
+            footer.style.display = 'none';
+        }, 300);
+    });
+
     // Game state
     let state = {
         balance: 1000,
@@ -41,7 +142,14 @@ document.addEventListener('DOMContentLoaded', () => {
 
     // Play game function
     const play = () => {
-        const bet = parseInt(betInput.value);
+        const bet = parseInt(betInput.value) || 0;
+        
+        // Validate bet
+        if (bet <= 0) {
+            showNotification('Please enter a valid bet amount!', 'danger');
+            return;
+        }
+        
         if (bet > state.balance) {
             showNotification('Insufficient balance!', 'danger');
             return;
@@ -52,7 +160,7 @@ document.addEventListener('DOMContentLoaded', () => {
         state.totalPlays++;
         state.totalSpent += bet;
 
-        // Generate random number
+        // Generate random number and determine prize
         const rand = Math.random();
         let cumulativeProbability = 0;
         let win = 0;
@@ -82,6 +190,23 @@ document.addEventListener('DOMContentLoaded', () => {
         netProfitDisplay.textContent = state.totalWon - state.totalSpent;
         winRateDisplay.textContent = ((state.wins / state.totalPlays) * 100).toFixed(1) + '%';
 
+        // Update portfolio data
+        portfolioData.playCount++;
+        if (portfolioData.playCount % 5 === 0 || win > 0) { // Update every 5 plays or on wins
+            portfolioData.labels.push(portfolioData.labels.length + 1);
+            portfolioData.balance.push(state.balance);
+            portfolioData.profit.push(state.totalWon - state.totalSpent);
+
+            // Keep only last 50 data points
+            if (portfolioData.labels.length > 50) {
+                portfolioData.labels.shift();
+                portfolioData.balance.shift();
+                portfolioData.profit.shift();
+            }
+
+            portfolioChart.update();
+        }
+
         // Show result notification
         showNotification(win > 0 ? `Won ${win} coins!` : 'Try again!', win > 0 ? 'success' : 'danger');
     };
@@ -95,9 +220,140 @@ document.addEventListener('DOMContentLoaded', () => {
         setTimeout(() => notification.remove(), 2000);
     };
 
-    // Add event listeners
+    // Initialize displays
+    balanceDisplay.textContent = state.balance;
+    totalPlaysDisplay.textContent = state.totalPlays;
+    lastWinDisplay.textContent = '-';
+    bestWinDisplay.textContent = state.bestWin;
+    totalSpentDisplay.textContent = state.totalSpent;
+    totalWonDisplay.textContent = state.totalWon;
+    netProfitDisplay.textContent = state.totalWon - state.totalSpent;
+    winRateDisplay.textContent = '0%';
+
+    // Auto-play functionality
+    const packageButtons = document.querySelectorAll('.package-btn');
+    const customAmountDiv = document.querySelector('.custom-amount');
+    const customClicksInput = document.getElementById('customClicks');
+    const confirmCustomBtn = document.getElementById('confirmCustom');
+    const selectedClicksDisplay = document.getElementById('selectedClicks');
+    const pricePerClickDisplay = document.getElementById('pricePerClick');
+    const totalPriceDisplay = document.getElementById('totalPrice');
+    const discountDisplay = document.getElementById('discountAmount');
+    const purchaseButton = document.getElementById('purchaseAutoplay');
+    const remainingClicksDisplay = document.getElementById('remainingClicks');
+    const speedSlider = document.getElementById('playSpeed');
+    const speedValueDisplay = document.getElementById('speedValue');
+
+    let selectedClicks = 0;
+
+    // Update price information
+    const updatePriceInfo = (clicks) => {
+        const discount = pricing.getDiscount(clicks) * 100;
+        const totalPrice = pricing.calculatePrice(clicks);
+        const pricePerClick = totalPrice / clicks;
+
+        selectedClicksDisplay.textContent = clicks;
+        pricePerClickDisplay.textContent = pricePerClick.toFixed(2);
+        totalPriceDisplay.textContent = totalPrice;
+        discountDisplay.textContent = discount.toFixed(1);
+    };
+
+    // Package button click handlers
+    packageButtons.forEach(btn => {
+        btn.addEventListener('click', () => {
+            packageButtons.forEach(b => b.classList.remove('selected'));
+            btn.classList.add('selected');
+
+            if (btn.classList.contains('custom')) {
+                customAmountDiv.style.display = 'flex';
+                selectedClicks = 0;
+            } else {
+                customAmountDiv.style.display = 'none';
+                selectedClicks = parseInt(btn.dataset.clicks);
+                updatePriceInfo(selectedClicks);
+            }
+        });
+    });
+
+    // Custom amount handlers
+    confirmCustomBtn.addEventListener('click', () => {
+        const amount = parseInt(customClicksInput.value);
+        if (amount >= 10) {
+            selectedClicks = amount;
+            updatePriceInfo(amount);
+        } else {
+            showNotification('Minimum 10 clicks required', 'danger');
+        }
+    });
+
+    // Speed slider handler
+    speedSlider.addEventListener('input', () => {
+        const speed = 1000 / speedSlider.value; // Convert to milliseconds
+        autoPlayState.speed = speed;
+        speedValueDisplay.textContent = `${speedSlider.value} click/sec`;
+        
+        if (autoPlayState.isPlaying) {
+            clearInterval(autoPlayState.interval);
+            startAutoPlay();
+        }
+    });
+
+    // Purchase button handler
+    purchaseButton.addEventListener('click', () => {
+        if (selectedClicks <= 0) {
+            showNotification('Please select number of clicks', 'danger');
+            return;
+        }
+
+        const totalPrice = pricing.calculatePrice(selectedClicks);
+        if (totalPrice > state.balance) {
+            showNotification('Insufficient balance for auto-play package!', 'danger');
+            return;
+        }
+
+        // Store the current bet amount for auto-play
+        autoPlayState.betAmount = parseInt(betInput.value) || 10;
+
+        state.balance -= totalPrice;
+        autoPlayState.remainingClicks += selectedClicks;
+        remainingClicksDisplay.textContent = autoPlayState.remainingClicks;
+        balanceDisplay.textContent = state.balance;
+        
+        showNotification(`Purchased ${selectedClicks} auto-clicks with ${autoPlayState.betAmount} coins bet!`, 'success');
+        
+        if (!autoPlayState.isPlaying) {
+            startAutoPlay();
+        }
+    });
+
+    // Auto-play function
+    const startAutoPlay = () => {
+        if (autoPlayState.remainingClicks <= 0) {
+            autoPlayState.isPlaying = false;
+            return;
+        }
+
+        autoPlayState.isPlaying = true;
+        autoPlayState.interval = setInterval(() => {
+            if (autoPlayState.remainingClicks <= 0) {
+                clearInterval(autoPlayState.interval);
+                autoPlayState.isPlaying = false;
+                return;
+            }
+
+            play();
+            autoPlayState.remainingClicks--;
+            remainingClicksDisplay.textContent = autoPlayState.remainingClicks;
+        }, autoPlayState.speed);
+    };
+
+    // Add original event listeners
     playButton.addEventListener('click', play);
     betInput.addEventListener('input', () => {
-        playButton.textContent = `PLAY (${betInput.value} coins)`;
+        const value = parseInt(betInput.value) || 10;
+        playButton.textContent = `PLAY (${value} coins)`;
     });
+
+    // Initialize remaining clicks display
+    remainingClicksDisplay.textContent = autoPlayState.remainingClicks;
 });
