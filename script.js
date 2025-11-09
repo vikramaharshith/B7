@@ -3,8 +3,8 @@ document.addEventListener('DOMContentLoaded', () => {
     let portfolioData = {
         labels: [],
         balance: [],
-        profit: [],
-        playCount: 0
+        playCount: 0,
+        lastUpdateTime: Date.now()
     };
 
     // Initialize chart
@@ -53,6 +53,9 @@ document.addEventListener('DOMContentLoaded', () => {
                 legend: {
                     display: false
                 }
+            },
+            animation: {
+                duration: 200  // Faster animations for smoother updates
             }
         }
     });
@@ -185,15 +188,24 @@ document.addEventListener('DOMContentLoaded', () => {
 
         // Update portfolio data
         portfolioData.playCount++;
-        if (portfolioData.playCount % 10 === 0 || win > 1000) { // Update every 10 plays or on big wins
+        
+        // Update chart based on time passed or significant wins
+        const currentTime = Date.now();
+        const timeSinceLastUpdate = currentTime - portfolioData.lastUpdateTime;
+        
+        if (timeSinceLastUpdate >= 100 || win > 1000) { // Update every 100ms or on big wins
+            portfolioData.lastUpdateTime = currentTime;
             portfolioData.labels.push(portfolioData.labels.length + 1);
             portfolioData.balance.push(state.balance);
 
-            // Keep only last 30 data points for smoother appearance
-            if (portfolioData.labels.length > 30) {
+            // Keep last 50 data points for smoother appearance during fast play
+            if (portfolioData.labels.length > 50) {
                 portfolioData.labels.shift();
                 portfolioData.balance.shift();
             }
+            
+            // Ensure smooth chart updates
+            portfolioChart.update('none'); // Use 'none' mode for faster updates
 
             portfolioChart.update();
         }
@@ -278,10 +290,15 @@ document.addEventListener('DOMContentLoaded', () => {
     });
 
     // Speed slider handler
+    speedSlider.min = "1";
+    speedSlider.max = "50";
+    speedSlider.value = "1";
+    
     speedSlider.addEventListener('input', () => {
-        const speed = 1000 / speedSlider.value; // Convert to milliseconds
+        const clicksPerSecond = parseInt(speedSlider.value);
+        const speed = 1000 / clicksPerSecond; // Convert to milliseconds
         autoPlayState.speed = speed;
-        speedValueDisplay.textContent = `${speedSlider.value} click/sec`;
+        speedValueDisplay.textContent = `${clicksPerSecond} click/sec`;
         
         if (autoPlayState.isPlaying) {
             clearInterval(autoPlayState.interval);
