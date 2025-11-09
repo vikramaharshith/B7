@@ -19,16 +19,9 @@ document.addEventListener('DOMContentLoaded', () => {
                     data: portfolioData.balance,
                     borderColor: '#00ff88',
                     backgroundColor: 'rgba(0, 255, 136, 0.1)',
-                    tension: 0.4,
-                    fill: true
-                },
-                {
-                    label: 'Net Profit/Loss',
-                    data: portfolioData.profit,
-                    borderColor: '#ff6b6b',
-                    backgroundColor: 'rgba(255, 107, 107, 0.1)',
-                    tension: 0.4,
-                    fill: true
+                    tension: 0.6,
+                    fill: true,
+                    borderWidth: 2
                 }
             ]
         },
@@ -192,16 +185,14 @@ document.addEventListener('DOMContentLoaded', () => {
 
         // Update portfolio data
         portfolioData.playCount++;
-        if (portfolioData.playCount % 5 === 0 || win > 0) { // Update every 5 plays or on wins
+        if (portfolioData.playCount % 10 === 0 || win > 1000) { // Update every 10 plays or on big wins
             portfolioData.labels.push(portfolioData.labels.length + 1);
             portfolioData.balance.push(state.balance);
-            portfolioData.profit.push(state.totalWon - state.totalSpent);
 
-            // Keep only last 50 data points
-            if (portfolioData.labels.length > 50) {
+            // Keep only last 30 data points for smoother appearance
+            if (portfolioData.labels.length > 30) {
                 portfolioData.labels.shift();
                 portfolioData.balance.shift();
-                portfolioData.profit.shift();
             }
 
             portfolioChart.update();
