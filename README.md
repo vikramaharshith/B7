@@ -73,10 +73,6 @@ A sleek, interactive gambling simulation game with real-time portfolio tracking 
 - **Animations**: CSS animations and transitions
 - **Design**: Glass morphism effect with neon accents
 
-## Disclaimer ⚠️
-
-This is a simulation game using virtual currency only. No real money is involved or can be won through this game.
-
 ## Development 👨‍💻
 
 Feel free to fork this repository and make your own modifications. Some ideas for future enhancements:
