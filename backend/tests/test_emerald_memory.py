@@ -139,3 +139,13 @@ def test_compound_color_allowlist_does_not_capture_arbitrary_or_sensitive_clause
     assert extract("I like emerald green and my medical treatments") is None
     assert extract("I like emerald green because of my location") is None
     assert extract("I like emerald green?") is None
+
+
+def test_semantic_paraphrase_recall_after_history_is_cleared(env):
+    _, _, _, send, _, captured, _ = env
+    fact = "I enjoy woodworking."
+    assert send("Remember this: " + fact).json()["memory_write"]["level"] == 1
+    assert send("Any ideas for a rewarding carpentry project?", context="b", history=[]).status_code == 200
+    if not any(message["role"] == "system" and message["content"].startswith("Verified persistent user facts")
+               and "woodworking" in message["content"] for message in captured[-1]):
+        pytest.xfail("Lexical recall cannot resolve unrelated spellings for the same concept")

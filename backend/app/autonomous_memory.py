@@ -11,6 +11,11 @@ from .memory.policy import PrivacyError, check_text, normalize, semantic_fact
 from .memory_decisions import (DecisionBatch, DecisionResult, Evidence, GroundedFact,
                                UserMessage, ValidationContext, validate_decisions)
 
+_INTEREST = re.compile(
+    r"i (?:enjoy|like|love|dislike|hate|do not like|don't like)\b"
+    r"|i(?: am|'m| have been|'ve been) (?:quite |really |very |particularly )?(?:interested in|into) \S"
+)
+
 
 def slot(text):
     """Only possessive scalar assertions establish a safe correction target."""
@@ -47,7 +52,7 @@ def ground(message):
                 or re.search(r"\b(?:it|that|this|them|these|those|and|but|or|because)\b", text, re.I)):
             continue
         value = normalize(text)
-        if re.match(r"i (?:enjoy|like|love|dislike|hate|am interested in|do not like|don't like)\b", value):
+        if _INTEREST.match(value.replace("\u2019", "'")):
             category = "interest"
         elif re.match(r"i prefer\b|my (?:favorite|preferred)\b", value):
             category = "preference"
@@ -110,7 +115,7 @@ def instructions(records, message):
                    "category": r.category} for r in records]
     return (
         "\nWrite your natural conversational reply as ordinary text, preserving the requested personality. "
-        "Do NOT wrap the reply in JSON. After the complete reply, append an internal memory footer "
+        "Do NOT wrap the reply in JSON. After the complete reply, start a new line for the internal memory footer "
         "<b7-memory>{\"proposals\":[...]}</b7-memory>. The footer is separate from the user reply. "
         "Never claim a memory operation succeeded; only Python can confirm writes. "
         "Select zero to four useful, durable, non-sensitive personal assertions from the "

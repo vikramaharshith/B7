@@ -34,7 +34,7 @@ def setup(tmp_path, monkeypatch):
     service = ChatMemory(tmp_path / "private-memory", clock=clock)
     monkeypatch.setitem(app.state._state, "memory", service)
     monkeypatch.delenv("GROQ_API_KEY", raising=False)
-    client = TestClient(app)
+    client = TestClient(app, base_url="https://testserver")
     context = conversation()
 
     def send(message, *, token=TOKEN_A, context_id=context, history=None, **extra):

@@ -37,6 +37,14 @@ def trusted_lan_peer(host: str) -> bool:
     )
 
 
+def require_private_transport(request: Request):
+    if request.url.scheme == "https":
+        return
+    local_peer = request.client is not None and trusted_lan_peer(request.client.host)
+    if os.getenv("B7_ALLOW_INSECURE_MEMORY_HTTP") != "1" or not local_peer:
+        raise HTTPException(403, "Private B7 access requires HTTPS. Trusted LAN testing requires a private client address and backend B7_ALLOW_INSECURE_MEMORY_HTTP=1.")
+
+
 def authenticate(request: Request, authorization: str | None, *, allow_new=False) -> tuple[object, str, str]:
     # A namespace/device ID is never accepted as authentication. Possession of the
     # high-entropy secret is required, and it must already own a registered store.
@@ -50,10 +58,7 @@ def authenticate(request: Request, authorization: str | None, *, allow_new=False
         raise HTTPException(401, "Invalid private device authorization.") from None
     if not allow_new and not (service.directory / owner / "memory.sqlite3").is_file():
         raise HTTPException(401, "Invalid private device authorization.")
-    if request.url.scheme != "https":
-        local_peer = request.client is not None and trusted_lan_peer(request.client.host)
-        if os.getenv("B7_ALLOW_INSECURE_MEMORY_HTTP") != "1" or not local_peer:
-            raise HTTPException(403, "Memory management requires HTTPS. Trusted LAN testing requires a private client address and backend B7_ALLOW_INSECURE_MEMORY_HTTP=1.")
+    require_private_transport(request)
     return service, owner, token
 
 
@@ -83,8 +88,11 @@ def read_settings(store) -> DeviceSettings:
     return DeviceSettings.model_validate_json(row[0]) if row else DeviceSettings()
 
 
-def invalidate(service, owner, store):
-    with store._write() as db:
+@contextmanager
+def private_change(service, owner, store):
+    """Commit the management change and its privacy epoch together."""
+    with store.atomic() as db:
+        yield db
         db.execute("UPDATE chat_options SET value=value+1 WHERE key='epoch'")
     for key in list(service._contexts):
         if key[0] == owner:
@@ -209,11 +217,10 @@ def delete_levels(body: BulkDelete, request: Request, authorization: Auth = None
     if not body.confirmed or (5 in body.levels and not body.include_permanent):
         raise HTTPException(422, "Explicit deletion confirmation is required, including permanent memories when selected.")
     with private_store(request, authorization) as (service, owner, _, store):
-        invalidate(service, owner, store)
-        if set(body.levels) == {1, 2, 3, 4, 5}:
-            count = store.reset()
-        else:
-            with store._write() as db:
+        with private_change(service, owner, store) as db:
+            if set(body.levels) == {1, 2, 3, 4, 5}:
+                count = store.reset()
+            else:
                 slots = ",".join("?" for _ in body.levels)
                 count = db.execute(f"DELETE FROM memories WHERE level IN ({slots})", body.levels).rowcount
         return {"deleted": count}
@@ -240,13 +247,13 @@ def edit(memory_id: int, body: Edit, request: Request, authorization: Auth = Non
             raise HTTPException(422, "Private authorization credentials cannot be stored as memories.")
         if body.level is not None and (body.level == 5 or memory.level == 5) and not body.confirm_permanent:
             raise HTTPException(422, "Explicit confirmation is required to enter or leave permanent memory.")
-        invalidate(service, owner, store)
-        if body.text is not None:
-            result = store.correct(memory_id, body.text, "settings-edit", confirm_sensitive=body.confirm_sensitive)
-        elif body.level is not None:
-            result = store.set_level(memory_id, body.level, "settings-level", permanent_confirmed=body.confirm_permanent)
-        else:
-            result = store.set_activity(memory_id, body.activity, "settings-activity")
+        with private_change(service, owner, store):
+            if body.text is not None:
+                result = store.correct(memory_id, body.text, "settings-edit", confirm_sensitive=body.confirm_sensitive)
+            elif body.level is not None:
+                result = store.set_level(memory_id, body.level, "settings-level", permanent_confirmed=body.confirm_permanent)
+            else:
+                result = store.set_activity(memory_id, body.activity, "settings-activity")
         return asdict(result)
 
 
@@ -260,7 +267,9 @@ def delete(memory_id: int, body: Delete, request: Request, authorization: Auth =
             raise HTTPException(409, "Memory changed. Refresh before deleting.")
         if not body.confirmed or (memory.level == 5 and not body.include_permanent):
             raise HTTPException(422, "Explicit deletion confirmation is required, including permanent memory.")
-        invalidate(service, owner, store)
-        with store._write() as db:
-            db.execute("INSERT OR IGNORE INTO chat_optouts VALUES(?)", (service._fingerprint(token, memory.text, memory.category),))
-        return {"deleted": store.delete(memory_id)}
+        fingerprint = service._fingerprint(token, memory.text, memory.category)
+        with private_change(service, owner, store) as db:
+            db.execute("INSERT OR IGNORE INTO chat_optouts VALUES(?)", (fingerprint,))
+            if not store.delete(memory_id):
+                raise KeyError(memory_id)
+        return {"deleted": True}

@@ -107,7 +107,7 @@ object ChatApi {
         if (deviceToken != null && !privateTransportAllowed(baseUrl)) throw ChatException("Use HTTPS for private data. HTTP is limited to trusted private LAN addresses.")
         val endpoint = URL(normalizeBaseUrl(baseUrl) + "/chat")
         val messages = JSONArray()
-        history.takeLast(8).forEach {
+        history.takeLast(MAX_REQUEST_MESSAGES).forEach {
             // Longer explanations remain fully visible; bound only the next request's history.
             val content = it.content
             val bounded = if (content.codePointCount(0, content.length) > 8000)
@@ -136,11 +136,16 @@ object ChatApi {
             MemoryTrace.chat(requestId, if (status in 200..299) "http_received" else "http_error", status)
             when (status) {
                 in 200..299 -> Unit
+                400 -> throw ChatException("Backend rejected the chat request. Check that B7 and the backend are up to date.")
                 422 -> throw ChatException(validationError(connection))
                 429 -> throw ChatException("Too many requests. Try again shortly.")
                 401 -> throw ChatException("Device identity rejected. Check the backend address.")
+                403 -> throw ChatException("Private chat requires HTTPS or explicitly enabled trusted LAN testing.")
+                500 -> throw ChatException("Backend could not complete the reply. Try again shortly.")
                 503 -> throw ChatException("Backend memory is unavailable. Try again shortly.")
-                502, 504 -> throw ChatException(providerError(connection))
+                502 -> throw ChatException(providerError(connection))
+                504 -> throw ChatException(if (connection.getHeaderField("X-B7-Provider-Error") != null)
+                    providerError(connection) else "Backend timed out. Try again shortly.")
                 else -> throw ChatException("Backend error (${connection.responseCode}). Check the backend address.")
             }
             val response = try {

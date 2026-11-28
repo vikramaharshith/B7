@@ -38,7 +38,7 @@ def session(tmp_path, monkeypatch, caplog):
 
     monkeypatch.setattr(provider.httpx, "AsyncClient", lambda **kwargs:
         original(transport=httpx.MockTransport(respond), trust_env=False, **kwargs))
-    client = TestClient(app)
+    client = TestClient(app, base_url="https://testserver")
     context = "chat-" + uuid4().hex
 
     def send(message, history, memory=True, retention="session"):
@@ -53,7 +53,7 @@ def session(tmp_path, monkeypatch, caplog):
     return send, records, captured, failures, caplog
 
 
-@pytest.mark.parametrize("turns", [2, 3, 5, 10])
+@pytest.mark.parametrize("turns", [2, 3, 5, 10, 25, 50])
 @pytest.mark.parametrize("memory", [False, True])
 @pytest.mark.parametrize("retention", ["off", "session"])
 def test_consecutive_chat_requests_keep_valid_roles_plain_history_and_memory(session, turns, memory, retention):

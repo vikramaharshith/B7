@@ -46,6 +46,43 @@ _COLORS = {"purple", "blue", "red", "green", "yellow", "orange", "pink", "black"
 _COLORS |= {"emerald green", "forest green", "olive green", "mint green", "navy blue", "sky blue",
             "royal blue", "dark green", "light green", "dark blue", "light blue", "deep purple"}
 _REFERENCES = {"", "it", "this", "that", "what i said", "what i just said", "the thing i said"}
+_MEMORY_STATUS = {"aren't you gonna remember that", "aren't you going to remember that",
+                  "are you going to remember that", "will you remember that",
+                  "do you have persistent memory", "can you remember between conversations"}
+_MEMORY_LIST = {"what do you remember about me", "what do you remember", "show my memories"}
+_MEMORY_CANCEL = {"cancel", "never mind", "nevermind", "don't remember that", "do not remember that"}
+_MEMORY_CONFIRM = {"yes", "confirm", "yes always remember this", "yes remember it permanently",
+                   "confirm permanent memory"}
+_REMEMBER = re.compile(r"(always remember|remember|save|don't forget|do not forget)\b(?:\s*[:,-]\s*|\s+)?(.*)", re.I | re.S)
+_FORGET = re.compile(r"(?:forget|stop remembering)\s+(.+?)[.!]?", re.I)
+_CORRECT = re.compile(r"correct\s+(.+?)\s*:\s*(.+)", re.I | re.S)
+_ACTIVITY = re.compile(r"(?:i (?:gave up|stopped working on)|pause|resume)\s+(.+?)[.!]?", re.I)
+_CORRECTION_PREFIX = re.compile(r"^(?:actually|correction)[,:]\s*", re.I)
+
+
+def _control_value(message):
+    return normalize(message).replace("\u2019", "'").rstrip("?!")
+
+
+def _remember_match(message):
+    return _REMEMBER.fullmatch(message.strip().replace("\u2019", "'").rstrip(".!?"))
+
+
+def requires_memory(message, *, autonomous):
+    """Keep commands and potential demo corrections out of degraded chat."""
+    value = _control_value(message)
+    return (value in _MEMORY_STATUS | _MEMORY_LIST | _MEMORY_CANCEL | _MEMORY_CONFIRM
+            or _remember_match(message) is not None
+            or any(pattern.fullmatch(message.strip()) for pattern in (_FORGET, _CORRECT, _ACTIVITY))
+            or (not autonomous and _CORRECTION_PREFIX.match(message) is not None))
+
+
+def verified_reply(reply, receipt=None):
+    if re.search(r"\b(?:i(?:'ve| have)? (?:saved|stored|remembered|flagged|filed)|i(?:'ll| will) remember|(?:memory|that) (?:is |has been )?saved|saved that|made a (?:mental )?note|permanent memory saved|memory corrected)\b", reply, re.I):
+        if receipt:
+            return "That information is saved."
+        return "No new memory save is confirmed for this reply. Use 'Remember this: <fact>' to request one."
+    return reply
 
 
 def bounded_facts(facts, budget=2048):
@@ -268,6 +305,14 @@ class ChatMemory:
             self._contexts.popitem(last=False)
         return state
 
+    def discard_context(self, owner, context):
+        """Cancel conversational confirmations without accessing SQLite."""
+        with self._lock:
+            self._contexts.pop((owner, context), None)
+            stored = self._stores.get(owner)
+            if stored is not None:
+                stored[1].prepare("cancel", context)
+
     def _target(self, store, state, description):
         if normalize(description) in {"that", "this", "it"}:
             return store.get(state.last_memory) if state.last_memory else None
@@ -277,13 +322,11 @@ class ChatMemory:
         return store.get(results[0].id) if len(results) == 1 else None
 
     def _control(self, store, commands, state, message, token, context):
-        value = normalize(message).replace("\u2019", "'").rstrip("?!")
-        if value in {"aren't you gonna remember that", "aren't you going to remember that",
-                     "are you going to remember that", "will you remember that",
-                     "do you have persistent memory", "can you remember between conversations"}:
+        value = _control_value(message)
+        if value in _MEMORY_STATUS:
             return ("I do have persistent memory for this device. I save selected useful, non-sensitive facts. "
                     "Say 'Remember it' to save the last clear fact, or name the fact.")
-        if value in {"what do you remember about me", "what do you remember", "show my memories"}:
+        if value in _MEMORY_LIST:
             commands.prepare("cancel", context)
             state.pending = None
             state.pending_candidate = None
@@ -294,7 +337,7 @@ class ChatMemory:
             return "I remember:\n" + "\n".join("- " + m.text[:500] +
                 (f" (project {m.activity})" if m.category == "project" and m.activity != "unknown" else "") for m in memories) + \
                 ("\nShowing up to 10 memories." if len(memories) == 10 else "")
-        if value in {"cancel", "never mind", "nevermind", "don't remember that", "do not remember that"}:
+        if value in _MEMORY_CANCEL:
             pending_candidate = state.pending_candidate
             commands.prepare("cancel", context)
             state.pending = None
@@ -312,7 +355,7 @@ class ChatMemory:
                     return "I won't keep that as a memory."
                 return "Cancelled. Which memory should I forget?"
             return "Cancelled. No pending memory change was applied."
-        if value in {"yes", "confirm", "yes always remember this", "yes remember it permanently", "confirm permanent memory"}:
+        if value in _MEMORY_CONFIRM:
             if not state.pending:
                 return None if value == "yes" else "There is no pending memory change to confirm."
             pending_id = state.pending
@@ -332,7 +375,7 @@ class ChatMemory:
                 self._privacy_boundary(store, state)
                 return "All saved memories for this device were deleted."
             return "Permanent memory saved." if hasattr(result, "level") and result.level == 5 else "Memory change applied."
-        match = re.fullmatch(r"(always remember|remember|save|don't forget|do not forget)\b(?:\s*[:,-]\s*|\s+)?(.*)", message.strip().replace("\u2019", "'").rstrip(".!?"), re.I | re.S)
+        match = _remember_match(message)
         if match:
             content = match[2].strip()
             content = re.sub(r"^(?:this|that)\s*[:,]\s*", "", content, flags=re.I)
@@ -361,7 +404,7 @@ class ChatMemory:
                            self._optout_keys(token, saved.text))
             state.last_memory = saved.id
             return "Memory saved."
-        match = re.fullmatch(r"(?:forget|stop remembering)\s+(.+?)[.!]?", message.strip(), re.I)
+        match = _FORGET.fullmatch(message.strip())
         if match:
             if normalize(match[1]) in {"everything", "all memories"}:
                 pending = commands.prepare("reset memory", context)
@@ -394,7 +437,7 @@ class ChatMemory:
             commands.prepare("cancel", context)
             state.pending = None
             return "Memory forgotten. I won't automatically save that topic again."
-        match = re.fullmatch(r"correct\s+(.+?)\s*:\s*(.+)", message.strip(), re.I | re.S)
+        match = _CORRECT.fullmatch(message.strip())
         if match:
             target = self._target(store, state, match[1])
             if target is None:
@@ -409,7 +452,7 @@ class ChatMemory:
             state.last_write = self._verified_write(store, saved)
             state.last_memory = saved.id
             return "Memory corrected."
-        match = re.fullmatch(r"(?:i (?:gave up|stopped working on)|pause|resume)\s+(.+?)[.!]?", message.strip(), re.I)
+        match = _ACTIVITY.fullmatch(message.strip())
         if match:
             target = self._target(store, state, match[1])
             if target is None or target.category != "project":
@@ -456,7 +499,7 @@ class ChatMemory:
                     commands.prepare("cancel", context)
                     state.pending = None
                     state.pending_candidate = None
-                correction = re.sub(r"^(?:actually|correction)[,:]\s*", "", message, flags=re.I)
+                correction = _CORRECTION_PREFIX.sub("", message)
                 candidate = None if autonomous else extract(correction)
                 if not autonomous and correction != message and candidate is None:
                     identity, _ = semantic_fact(correction, "interest")
@@ -585,11 +628,10 @@ class ChatMemory:
             except MemoryConflict:
                 note = "I didn't change the conflicting memory. Use 'Correct <topic>: <new fact>' if it has changed."
             except (StorageBudgetExceeded, sqlite3.Error, OSError):
-                note = "I couldn't save a memory. Existing memories were kept."
+                note = "I couldn't save a memory and verify the write."
             # The model is not a memory-writing tool; do not relay unverified write receipts.
-            if re.search(r"\b(?:i(?:'ve| have)? (?:saved|stored|remembered|flagged|filed)|i(?:'ll| will) remember|(?:memory|that) (?:is |has been )?saved|saved that|made a (?:mental )?note)\b", reply, re.I):
-                reply = ("That information is saved." if plan.memory_write else
-                         "No new memory save is confirmed for this reply. Use 'Remember this: <fact>' to request one.")
+            if not (plan.reset_history and reply == "Memory corrected." and plan.memory_write):
+                reply = verified_reply(reply, plan.memory_write)
             if note:
                 reply += "\n\n" + note
             # A bare denial contradicting supplied records is not a valid memory answer.

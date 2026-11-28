@@ -41,7 +41,7 @@ def test_prompted_exact_shape_is_accepted_by_real_chat_response_path(tmp_path, m
 
     monkeypatch.setattr(provider.httpx, "AsyncClient", lambda **kw:
         original(transport=httpx.MockTransport(transport), trust_env=False, **kw))
-    result = TestClient(app).post("/chat", headers={"X-B7-Device-Token": "a" * 43}, json={
+    result = TestClient(app, base_url="https://testserver").post("/chat", headers={"X-B7-Device-Token": "a" * 43}, json={
         "message": message, "conversation_id": "chat-" + uuid4().hex})
     assert len(calls) == 1
     trace = result.headers["X-B7-Request-ID"]

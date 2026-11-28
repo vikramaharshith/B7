@@ -117,6 +117,44 @@ class SettingsMemoryTest {
         assertTrue(prefs.all.keys.none { it.startsWith("chat_history_") })
     }
 
+    @Test fun expandedOptInRestoresFiftyExchangesAndRespectsExpiry() {
+        val prefs = TestPreferences()
+        val context = "chat-" + "a".repeat(32)
+        val address = "https://one.example"
+        val now = 100_000_000L
+        val turns = (1..50).flatMap {
+            listOf(HistoryTurn(ChatMessage("user", "Question $it"), now, true),
+                HistoryTurn(ChatMessage("assistant", "Answer $it"), now, true))
+        }
+        HistoryCache.save(prefs, address, "24h", context, turns, now)
+        assertEquals(turns.takeLast(8), HistoryCache.load(prefs, address, "24h", now)?.turns)
+        HistoryCache.confirmExpandedRetention(prefs, "24h")
+        HistoryCache.save(prefs, address, "24h", context, turns, now)
+        assertEquals(HistorySnapshot(context, turns), HistoryCache.load(prefs, address, "24h", now))
+        assertNull(HistoryCache.load(prefs, address, "24h", now + HistoryCache.ttl("24h")))
+        AppSettings(historyRetention = "off").save(prefs)
+        HistoryCache.save(prefs, address, "24h", context, turns, now)
+        assertEquals(turns.takeLast(8), HistoryCache.load(prefs, address, "24h", now)?.turns)
+    }
+
+    @Test fun byteBoundKeepsNewestCompleteUnicodeExchanges() {
+        val prefs = TestPreferences()
+        val context = "chat-" + "a".repeat(32)
+        val address = "https://one.example"
+        val now = 100_000_000L
+        val turns = (1..30).flatMap {
+            listOf(HistoryTurn(ChatMessage("user", "Question $it"), now, true),
+                HistoryTurn(ChatMessage("assistant", "\uD83C\uDF19".repeat(8000)), now, true))
+        }
+        HistoryCache.confirmExpandedRetention(prefs, "7d")
+        HistoryCache.save(prefs, address, "7d", context, turns, now)
+        val stored = prefs.all.filterKeys { it.startsWith("chat_history_") }.values.single().toString()
+        assertTrue(stored.toByteArray(Charsets.UTF_8).size <= 262_144)
+        val restored = HistoryCache.load(prefs, address, "7d", now)!!.turns
+        assertTrue(restored.size in 2 until turns.size && restored.size % 2 == 0)
+        assertEquals(turns.takeLast(restored.size), restored)
+    }
+
     @Test fun privateCredentialsAreNeverSentOverPublicHttp() {
         assertTrue(ChatApi.privateTransportAllowed("https://example.com"))
         assertTrue(ChatApi.privateTransportAllowed("http://192.168.1.20:8000"))

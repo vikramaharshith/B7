@@ -7,7 +7,7 @@ import json
 from pathlib import Path
 from app.chat_memory import ChatMemory
 
-client = TestClient(app)
+client = TestClient(app, base_url="https://testserver")
 
 
 def android_payload():

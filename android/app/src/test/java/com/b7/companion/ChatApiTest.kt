@@ -5,6 +5,10 @@ import java.io.InputStream
 import java.io.File
 import java.net.InetAddress
 import java.net.ServerSocket
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executors
+import java.util.concurrent.LinkedBlockingQueue
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicReference
 import kotlin.concurrent.thread
 import org.json.JSONObject
@@ -12,6 +16,92 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class ChatApiTest {
+    private fun withChatState(url: String, test: (ChatState, TestPreferences, () -> Unit) -> Unit) {
+        val main = LinkedBlockingQueue<Runnable>()
+        val worker = Executors.newSingleThreadExecutor()
+        val releaseWorker = CountDownLatch(1)
+        worker.execute { check(releaseWorker.await(8, TimeUnit.SECONDS)) }
+        val prefs = TestPreferences()
+        prefs.edit().putString("backend_url", url).apply()
+        AppSettings(historyRetention = "24h").save(prefs)
+        val state = ChatState(worker) { main.add(it) }
+        state.configureDevice(prefs)
+        try {
+            test(state, prefs, {
+                releaseWorker.countDown()
+                checkNotNull(main.poll(8, TimeUnit.SECONDS)) { "No chat completion" }.run()
+            })
+        } finally {
+            releaseWorker.countDown()
+            worker.shutdownNow()
+        }
+    }
+
+    @Test fun storagePrivacyClearDuringSendCannotRestoreConversation() {
+        val response = """{"reply":"Old context","mode":"groq","history_allowed":true}"""
+        withBackend(200, response) { url, _ ->
+            withChatState(url) { state, prefs, complete ->
+                state.message = "Question"
+                state.submit(url, awake = true)
+                state.clearHistory()
+                complete()
+                assertEquals("Question", state.message)
+                assertTrue(state.lines.single().failed)
+                assertFalse(state.busy)
+                assertNull(HistoryCache.load(prefs, url, "24h", System.currentTimeMillis()))
+            }
+        }
+    }
+
+    @Test fun switchingBackendsSnapshotsConversationAndKeepsOriginalDraft() {
+        withBackend(200, """{"reply":"Old origin reply","mode":"groq","history_allowed":true}""") { url, received ->
+            withChatState(url) { state, prefs, complete ->
+                val other = "https://other.example"
+                val now = System.currentTimeMillis()
+                val original = "chat-" + "a".repeat(32)
+                val otherContext = "chat-" + "b".repeat(32)
+                val history = listOf(HistoryTurn(ChatMessage("user", "Question"), now, true),
+                    HistoryTurn(ChatMessage("assistant", "Answer"), now, true))
+                HistoryCache.save(prefs, url, "24h", original, history, now)
+                HistoryCache.save(prefs, other, "24h", otherContext, history, now)
+                state.switchBackend(other)
+                state.switchBackend(url)
+                state.message = "Private draft for the first backend"
+                state.submit(url, awake = true)
+                state.switchBackend(other)
+                assertTrue(state.message.isEmpty())
+                complete()
+                assertEquals(original, JSONObject(received()).getString("conversation_id"))
+                assertEquals(2, state.lines.size)
+                state.switchBackend(url)
+                assertEquals("Private draft for the first backend", state.message)
+                assertFalse(state.busy)
+            }
+        }
+    }
+
+    @Test fun providerCooldownKeepsEditableDraftAndNoFailedHistory() {
+        withBackend(502, "{}", responseHeaders = mapOf("X-B7-Provider-Error" to "rate_limit", "Retry-After" to "7")) { url, _ ->
+            withChatState(url) { state, prefs, complete ->
+                state.message = "Keep this draft"
+                state.submit(url, awake = true)
+                complete()
+                assertEquals("Keep this draft", state.message)
+                assertTrue(state.lines.single().failed)
+                assertTrue(state.error.contains("7s"))
+                assertNull(HistoryCache.load(prefs, url, "24h", System.currentTimeMillis()))
+            }
+        }
+    }
+
+    @Test fun transportRejectionExplainsHttpsWithoutExposingBackendDetail() {
+        withBackend(403, """{"detail":"Private response data"}""") { url, _ ->
+            val failure = assertThrows(ChatException::class.java) { ChatApi.send(url, "Hi", emptyList()) }
+            assertTrue(failure.message.orEmpty().contains("requires HTTPS"))
+            assertFalse(failure.message.orEmpty().contains("Private response data"))
+        }
+    }
+
     @Test fun correctionReceiptRemainsValidWhenHistoryIsReset() {
         withBackend(200, """{"reply":"Memory corrected.","mode":"groq","reset_history":true,"memory_write":{"id":7,"level":1}}""") { url, _ ->
             val reply = ChatApi.send(url, "Actually, my favorite binding is Japanese.", emptyList())

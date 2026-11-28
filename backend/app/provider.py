@@ -114,6 +114,33 @@ class MemoryCompletion:
     usage: dict = field(default_factory=dict)
 
 
+def _split_memory_footer(output):
+    """Find the footer outside Markdown fences. Older output can place it inline."""
+    if "<b7-memory" not in output:
+        return None
+    fence = None
+    offset = 0
+    for line in output.splitlines(keepends=True):
+        marker = re.match(r" {0,3}(\x60{3,}|~{3,})([^\r\n]*)", line)
+        if marker:
+            fence_run, info = marker.groups()
+            if fence is None:
+                fence = fence_run
+            elif fence_run.startswith(fence) and not info.strip():
+                fence = None
+        elif fence is None:
+            stripped = line.lstrip()
+            if stripped.startswith("<b7-memory"):
+                start = offset + len(line) - len(stripped)
+            else:
+                inline = re.search(r"<b7-memory>[ \t]*\{.*</b7-memory>[ \t]*\r?\n?$", line)
+                start = offset + inline.start() if inline else None
+            if start is not None:
+                return output[:start].strip(), output[start + len("<b7-memory"):].strip()
+        offset += len(line)
+    return None
+
+
 async def complete_memory(messages):
     """Exactly one request; malformed/truncated output never authorizes a write."""
     from .memory_decisions import _unique_json
@@ -122,9 +149,9 @@ async def complete_memory(messages):
     # The user reply is ordinary text, independent of an optional memory footer.
     # Never force Groq JSON mode for the conversational response. A broken footer
     # is discarded wholesale, not exposed and never executed.
-    if "<b7-memory" in output:
-        reply, footer = str(output).split("<b7-memory", 1)
-        reply = reply.strip()
+    parts = _split_memory_footer(output)
+    if parts is not None:
+        reply, footer = parts
         if reply:
             decisions = None
             try:
@@ -143,6 +170,15 @@ async def complete_memory(messages):
                 provider_event("decision_schema", outcome="ignored", **getattr(output, "metadata", {}))
             return MemoryCompletion(reply, decisions, usage)
         raise ProviderUnavailable(category="structured_schema", completion=output)
+    # A fenced answer is ordinary Markdown. Still reject a fenced copy of
+    # the legacy internal envelope rather than showing its decisions.
+    if re.match(r"^(?:\x60{3,}|~{3,})", output):
+        internal = re.match(r'^(?:\x60{3,}|~{3,})[^\r\n]*\s+\{\s*"(?:reply|decisions|proposals)"\s*:', output)
+        if internal:
+            raise ProviderUnavailable(category="structured_json", completion=output)
+        if getattr(output, "finish_reason", None) == "length":
+            raise ProviderUnavailable(category="completion_limit", completion=output)
+        return MemoryCompletion(str(output), usage=usage)
     shape = {"content_chars": len(output), "finish": getattr(output, "finish_reason", None)
              if getattr(output, "finish_reason", None) in {"stop", "length", "content_filter", "tool_calls"} else "other"}
     shape.update({k: v for k, v in usage.items() if k in {"prompt_tokens", "completion_tokens"}

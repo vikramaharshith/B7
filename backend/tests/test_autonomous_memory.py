@@ -76,6 +76,8 @@ def env(tmp_path, monkeypatch):
 
 @pytest.mark.parametrize("text,category,question", [
     ("I enjoy restoring antique barometers.", "interest", "What do I enjoy restoring?"),
+    ("I've been really interested in astronomy lately.", "interest", "What astronomy topics interest me?"),
+    ("I’ve been particularly into glass engraving.", "interest", "What do I remember about engraving?"),
     ("I am building an acoustic levitator.", "project", "What am I building?"),
     ("I plan to complete a coast-to-coast unicycle journey.", "goal", "What are my goals?"),
     ("I prefer asymmetric page layouts.", "preference", "What layouts do I prefer?"),

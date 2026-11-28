@@ -84,7 +84,10 @@ private fun B7Screen(activity: Activity, chat: ChatState, management: Management
                         Destination.CHAT -> ChatPane(chat, awake, address, settings)
                         Destination.MEMORY -> MemoryPanel(management, address, prefs) { chat.clearHistory() }
                         Destination.PERSONALITY -> PersonalityPanel(settings, { update(it) }, management, sync)
-                        Destination.BEHAVIOR -> BehaviorPanel(settings, { update(it) }, management, sync)
+                        Destination.BEHAVIOR -> BehaviorPanel(settings, { update(it) }, management, sync) { mode ->
+                            HistoryCache.confirmExpandedRetention(prefs, mode)
+                            update(settings.copy(historyRetention = mode))
+                        }
                         Destination.VOICE_VISION -> VoiceVisionPanel(activity, settings) { update(it) }
                         Destination.SETTINGS -> GeneralPanel(activity, settings, { update(it) }, address, {
                             address = it; prefs.edit().putString("backend_url", it).apply(); chat.switchBackend(it); management.bind(it)

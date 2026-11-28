@@ -15,12 +15,15 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 from . import provider
 from .autonomous_memory import instructions as memory_instructions
 from .personality import PersonalitySettings, build_system_prompt
-from .chat_memory import ChatMemory, MEMORY_POLICY, recalled_context, memory_status
+from .chat_memory import ChatMemory, MEMORY_POLICY, recalled_context, memory_status, requires_memory, verified_reply
 from .memory import StorageBudgetExceeded
 from .memory.policy import PrivacyError, check_text
-from .management import router as management_router, read_settings
+from .management import router as management_router, read_settings, require_private_transport
 from .settings_model import ChatBehavior, behavior_prompt
 from .memory_diagnostics import enabled as diagnostics_enabled, metadata, event, TRACE, chat_context
+
+MEMORY_ERRORS = (StorageBudgetExceeded, sqlite3.Error, OSError, ValueError)
+MEMORY_UNAVAILABLE = "Memory is unavailable. No save or deletion is confirmed."
 
 class Message(BaseModel):
     role: Literal["user", "assistant"]
@@ -73,6 +76,7 @@ async def private_cache_policy(request, call_next):
     if request.url.path.startswith(("/memory", "/settings", "/device/register")):
         response.headers["Cache-Control"] = "no-store"
     if request.url.path == "/chat":
+        response.headers["Cache-Control"] = "no-store"
         response.headers["X-B7-Request-ID"] = request_id
         if diagnostics_enabled():
             response.headers["X-B7-Diagnostics"] = "1"
@@ -92,41 +96,57 @@ async def chat(request: ChatRequest, http_request: Request,
                device_token: Annotated[str | None, Header(alias="X-B7-Device-Token")] = None) -> ChatResponse:
     service = http_request.app.state.memory
     plan = None
+    memory_unavailable = False
     mode = "groq" if provider.api_key() else "demo"
     history = [message.model_dump() for message in request.history]
     if device_token is not None:
         try:
-            service.owner(device_token)
+            owner = service.owner(device_token)
         except ValueError:
             raise HTTPException(status_code=401, detail="Invalid device identity.") from None
+        require_private_transport(http_request)
         if request.conversation_id is None:
             raise HTTPException(status_code=422, detail="Memory-enabled chat requires a conversation ID.")
         try:
             plan = await run_in_threadpool(service.prepare, device_token, request.conversation_id,
                                           request.message, history, autonomous=mode == "groq")
-        except (StorageBudgetExceeded, sqlite3.Error, OSError, ValueError):
-            raise HTTPException(status_code=503, detail="Memory is unavailable. No save or deletion is confirmed.") from None
-        if plan.reply is not None:
+        except MEMORY_ERRORS:
+            await run_in_threadpool(service.discard_context, owner, request.conversation_id)
+            if device_token in request.message or requires_memory(request.message, autonomous=mode == "groq"):
+                raise HTTPException(status_code=503, detail=MEMORY_UNAVAILABLE) from None
+            # Without the device's privacy epoch, client-supplied history is
+            # unverified and may contain information the user asked to forget.
+            event("memory_prepare_unavailable")
+            memory_unavailable = True
+            history = []
+        if plan and plan.reply is not None:
             return ChatResponse(reply=plan.reply, mode=mode, reset_history=plan.reset_history,
                                 memory_write=plan.memory_write,
                                 memory_diagnostics=metadata(service, plan.owner) if diagnostics_enabled() else None)
-        history = plan.history
+        if plan:
+            history = plan.history
     elif re.match(r"^(?:always remember\b|remember\b|save\b|don't forget\b|do not forget\b|forget\b|don't remember\b|do not remember\b|what do you remember\b|show my memories\b|correct\b)", request.message, re.I):
         return ChatResponse(reply="Memory needs a private device identity. Update the app or send an authenticated device request.", mode=mode)
     personality = request.personality
     behavior = request.behavior
-    if plan:
+    if plan and ("personality" not in request.model_fields_set or behavior is None):
         try:
             saved_settings = await run_in_threadpool(settings_for_chat, service, plan.owner)
-        except (sqlite3.Error, OSError, ValueError):
-            raise HTTPException(503, "Stored settings are unavailable.") from None
-        if "personality" not in request.model_fields_set:
-            personality = saved_settings.personality
-        behavior = behavior or saved_settings.behavior
+        except MEMORY_ERRORS:
+            event("memory_settings_unavailable")
+            memory_unavailable = True
+            plan = None
+            history = []
+        else:
+            if "personality" not in request.model_fields_set:
+                personality = saved_settings.personality
+            behavior = behavior or saved_settings.behavior
     if behavior and behavior.verbosity != "personality":
         personality = personality.model_copy(update={"response_length": behavior.verbosity})
     if behavior and behavior.history_retention == "off":
         history = []
+    private_context_sent = mode == "groq" and bool(
+        device_token and (history or (plan and (plan.recalled or plan.records or plan.previous_write))))
     decisions = None
     if not provider.api_key():
         answer = "B7 demo is online. Add GROQ_API_KEY to the Python backend to enable real AI replies. " + f"You said: {request.message[:500]}"
@@ -138,6 +158,8 @@ async def chat(request: ChatRequest, http_request: Request,
                 *history, *(recalled_context(plan) if plan else []),
                 {"role": "user", "content": request.message},
             ]
+            if memory_unavailable:
+                messages[0]["content"] += " Persistent memory is temporarily unavailable for this turn. Do not confirm any memory operation."
             if plan and plan.autonomous:
                 messages[0]["content"] += memory_instructions(plan.records, request.message)
                 chat_context(messages, len(history), len(plan.recalled))
@@ -152,13 +174,18 @@ async def chat(request: ChatRequest, http_request: Request,
                 headers["Retry-After"] = str(retry)
             raise HTTPException(status_code=502, detail="AI provider unavailable. Try again shortly.",
                                 headers=headers) from None
-    reset_history = False
+    reset_history = memory_unavailable
     if plan:
         try:
             answer, reset_history = await run_in_threadpool(service.finish, plan, request.message, answer, decisions)
-        except (StorageBudgetExceeded, sqlite3.Error, OSError, ValueError):
-            answer = "I couldn't complete the memory operation. Existing memories were kept; please retry."
+        except MEMORY_ERRORS:
+            event("memory_finish_unavailable")
+            memory_unavailable = True
+            if private_context_sent:
+                answer = "I couldn't verify your recent memory changes. Please send your message again."
             reset_history = True
+    if memory_unavailable and mode == "groq":
+        answer = verified_reply(answer)
     history_allowed = False
     if request.behavior is not None and not reset_history:
         try:
@@ -166,8 +193,9 @@ async def chat(request: ChatRequest, http_request: Request,
             # The fixed demo notice names GROQ_API_KEY but contains no credential.
             check_text(answer if mode == "groq" else request.message, "other", automatic=False, sensitivity="unknown")
             history_allowed = True
-        except PrivacyError:
+        except (PrivacyError, ValueError):
             pass
     return ChatResponse(reply=answer, mode=mode, reset_history=reset_history, history_allowed=history_allowed,
-                        memory_write=plan.memory_write if plan and (not reset_history or answer == "Memory corrected.") else None,
+                        memory_write=plan.memory_write if plan and not memory_unavailable
+                        and (not reset_history or answer == "Memory corrected.") else None,
                         memory_diagnostics=metadata(service, plan.owner) if plan and diagnostics_enabled() else None)

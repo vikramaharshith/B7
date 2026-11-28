@@ -42,7 +42,7 @@ def test_second_request_rpm_rejection_with_full_tpm_preserves_memory_and_wait(tm
             "usage": {"prompt_tokens": 1200, "completion_tokens": 100, "total_tokens": 1300}})
     monkeypatch.setattr(provider.httpx, "AsyncClient", lambda **kwargs:
         original(transport=httpx.MockTransport(transport), trust_env=False, **kwargs))
-    client, history = TestClient(app), []
+    client, history = TestClient(app, base_url="https://testserver"), []
     context = "chat-" + uuid4().hex
     def send(message):
         return client.post("/chat", headers={"X-B7-Device-Token": "a" * 43}, json={

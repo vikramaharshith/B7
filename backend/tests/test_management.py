@@ -1,5 +1,6 @@
 from datetime import datetime, timedelta, timezone
 import json
+import sqlite3
 from concurrent.futures import ThreadPoolExecutor
 import pytest
 from fastapi.testclient import TestClient
@@ -80,6 +81,27 @@ def test_tls_enforced_even_when_secret_is_valid_and_public_http_override_denied(
     assert local.get("/settings", headers=headers).status_code == 200
     public = TestClient(app, base_url="http://127.0.0.1", client=("8.8.8.8", 12345))
     assert public.get("/settings", headers=headers).status_code == 403
+
+
+@pytest.mark.parametrize("scheme,peer,allow_lan,expected", [
+    ("https", "192.0.2.10", False, 200),
+    ("http", "192.168.4.27", False, 403),
+    ("http", "192.168.4.27", True, 200),
+    ("http", "192.0.2.10", True, 403),
+])
+def test_private_chat_and_management_share_transport_policy(env, monkeypatch, scheme, peer, allow_lan, expected):
+    service, _, auth, _ = env
+    if allow_lan:
+        monkeypatch.setenv("B7_ALLOW_INSECURE_MEMORY_HTTP", "1")
+    client = TestClient(app, base_url=f"{scheme}://testserver", client=(peer, 12345))
+    assert client.get("/settings", headers=auth).status_code == expected
+    token = "c" * 43
+    response = client.post("/chat", headers={"X-B7-Device-Token": token}, json={
+        "message": "Hello", "conversation_id": "chat-" + "a" * 32})
+    assert response.status_code == expected
+    assert response.headers["Cache-Control"] == "no-store"
+    assert token not in response.text
+    assert (service.directory / service.owner(token)).exists() == (expected == 200)
 
 
 @pytest.mark.parametrize("peer,allowed", [
@@ -210,6 +232,27 @@ def test_individual_delete_never_silently_deletes_l5(env):
     body["include_permanent"] = True
     assert client.request("DELETE", f"/memory/{m.id}", headers=headers, json=body).json() == {"deleted": True}
     assert store(service).get(m.id) is None
+
+
+def test_failed_deletion_rolls_back_record_opt_out_and_privacy_epoch(env, monkeypatch):
+    service, client, headers, _ = env
+    memory = seed(service, level=5)
+    own = store(service)
+    epoch = service._epoch(own)
+    real_delete = own.delete
+
+    def fail_after_delete(memory_id):
+        assert real_delete(memory_id)
+        raise sqlite3.OperationalError("synthetic write failure")
+
+    monkeypatch.setattr(own, "delete", fail_after_delete)
+    body = {"revision": memory.revision, "confirmed": True, "include_permanent": True}
+    denied = client.request("DELETE", f"/memory/{memory.id}", headers=headers, json=body)
+    assert denied.status_code == 503
+    assert own.get(memory.id) == memory
+    assert service._epoch(own) == epoch
+    with own._read() as db:
+        assert db.execute("SELECT COUNT(*) FROM chat_optouts").fetchone()[0] == 0
 
 
 def test_bulk_delete_selected_levels_and_all_require_explicit_confirmation(env):

@@ -55,9 +55,9 @@ to override the default model. A blank or whitespace-only key keeps demo mode.
 6. Open B7 → Settings and replace the sample backend URL with `http://YOUR_PC_IP:8000`, then Save. Permit Python through the Windows private-network firewall if prompted.
 7. Switch B7 to Awake and send a text message.
 
-Private management requires HTTPS. For testing only on a trusted private LAN, set
+Chat with a device token and private management require HTTPS. For testing only on a trusted private LAN, set
 `$env:B7_ALLOW_INSECURE_MEMORY_HTTP="1"` **on the Python backend** before starting
-Uvicorn. HTTP management still refuses public client addresses. Android refuses
+Uvicorn. Both routes still refuse public client addresses over HTTP. Android refuses
 to send its private credential over public HTTP. Neither the app nor these
 instructions require a Groq key on the phone.
 

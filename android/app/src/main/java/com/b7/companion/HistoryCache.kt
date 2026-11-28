@@ -2,49 +2,81 @@ package com.b7.companion
 
 import android.content.SharedPreferences
 import java.security.MessageDigest
-import org.json.JSONArray
 import org.json.JSONObject
 
 data class HistoryTurn(val message: ChatMessage, val timestamp: Long, val persistAllowed: Boolean)
 data class HistorySnapshot(val conversation: String, val turns: List<HistoryTurn>)
 
+internal const val MAX_TRANSCRIPT_MESSAGES = 200
+internal const val MAX_REQUEST_MESSAGES = 8
+
 object HistoryCache {
+    private const val MAX_CACHE_BYTES = 262_144
+    private const val EXPANDED_RETENTION = "extended_history_retention"
     private fun key(backend: String) = "chat_history_" + MessageDigest.getInstance("SHA-256")
         .digest(ChatApi.normalizeBaseUrl(backend).toByteArray(Charsets.UTF_8)).joinToString("") { "%02x".format(it.toInt() and 255) }
 
     fun ttl(mode: String): Long = when (mode) { "24h" -> 86_400_000L; "7d" -> 604_800_000L; else -> Long.MAX_VALUE }
+
+    fun confirmExpandedRetention(prefs: SharedPreferences, mode: String) {
+        require(mode == "24h" || mode == "7d")
+        prefs.edit().putString(EXPANDED_RETENTION, mode).apply()
+    }
+
+    private fun cacheLimit(prefs: SharedPreferences, mode: String): Int =
+        if (prefs.getString(EXPANDED_RETENTION, null) == mode) MAX_TRANSCRIPT_MESSAGES else MAX_REQUEST_MESSAGES
+
     fun clear(prefs: SharedPreferences) {
-        val edit = prefs.edit()
+        val edit = prefs.edit().remove(EXPANDED_RETENTION)
         prefs.all.keys.filter { it.startsWith("chat_history_") }.forEach { edit.remove(it) }
         edit.apply()
     }
 
+    fun clear(prefs: SharedPreferences, backend: String) {
+        prefs.edit().remove(key(backend)).apply()
+    }
+
+    private fun approved(pair: List<HistoryTurn>, mode: String, now: Long): Boolean =
+        pair.size == 2 && pair[0].message.role == "user" && pair[1].message.role == "assistant" &&
+            pair.all { it.persistAllowed && it.timestamp in 0..now && now - it.timestamp < ttl(mode) }
+
     fun save(prefs: SharedPreferences, backend: String, mode: String, conversation: String, turns: List<HistoryTurn>, now: Long) {
         if (mode !in listOf("24h", "7d")) return
-        val array = JSONArray()
-        turns.filter { it.persistAllowed && it.timestamp <= now && now - it.timestamp < ttl(mode) }.takeLast(8).forEach {
-            array.put(JSONObject().put("role", it.message.role).put("content", it.message.content.take(8000)).put("timestamp", it.timestamp))
+        val prefix = """{"conversation":${JSONObject.quote(conversation)},"turns":["""
+        var remaining = MAX_CACHE_BYTES - prefix.toByteArray(Charsets.UTF_8).size - 2
+        val entries = ArrayDeque<String>()
+        for (pair in turns.takeLast(cacheLimit(prefs, mode)).chunked(2).asReversed()) {
+            if (!approved(pair, mode, now)) continue
+            val entry = pair.joinToString(",") {
+                JSONObject().put("role", it.message.role).put("content", it.message.content)
+                    .put("timestamp", it.timestamp).toString()
+            }
+            val size = entry.toByteArray(Charsets.UTF_8).size + if (entries.isEmpty()) 0 else 1
+            if (size > remaining) break
+            entries.addFirst(entry)
+            remaining -= size
         }
-        // Only eight backend-approved recent turns, never an unbounded transcript.
-        val json = JSONObject().put("conversation", conversation).put("turns", array).toString()
-        if (json.toByteArray(Charsets.UTF_8).size <= 262144) prefs.edit().putString(key(backend), json).apply()
+        val edit = prefs.edit()
+        if (entries.isEmpty()) edit.remove(key(backend))
+        else edit.putString(key(backend), prefix + entries.joinToString(",") + "]}")
+        edit.apply()
     }
 
     fun load(prefs: SharedPreferences, backend: String, mode: String, now: Long): HistorySnapshot? {
         if (mode !in listOf("24h", "7d")) return null
         return try {
-            val json = JSONObject(prefs.getString(key(backend), null) ?: return null)
+            val cached = prefs.getString(key(backend), null) ?: return null
+            if (cached.toByteArray(Charsets.UTF_8).size > MAX_CACHE_BYTES) return null
+            val json = JSONObject(cached)
             val context = json.getString("conversation")
             if (!context.matches(Regex("chat-[0-9a-f]{32}"))) return null
             val array = json.getJSONArray("turns")
-            val turns = (0 until array.length()).mapNotNull { index ->
+            val start = maxOf(0, array.length() - cacheLimit(prefs, mode))
+            val turns = (start until array.length()).map { index ->
                 val item = array.getJSONObject(index)
-                val at = item.getLong("timestamp")
-                val role = item.getString("role")
-                val text = item.getString("content")
-                if (role !in listOf("user", "assistant") || text.length > 8000 || at > now || now - at >= ttl(mode)) null
-                else HistoryTurn(ChatMessage(role, text), at, true)
-            }.takeLast(8)
+                HistoryTurn(ChatMessage(item.getString("role"), item.getString("content")),
+                    item.getLong("timestamp"), true)
+            }.chunked(2).filter { approved(it, mode, now) }.flatten()
             if (turns.isEmpty()) { prefs.edit().remove(key(backend)).apply(); null }
             else { save(prefs, backend, mode, context, turns, now); HistorySnapshot(context, turns) }
         } catch (_: Exception) { null }

@@ -84,7 +84,8 @@ fun PersonalityPanel(settings: AppSettings, update: (AppSettings) -> Unit, state
 }
 
 @Composable
-fun BehaviorPanel(settings: AppSettings, update: (AppSettings) -> Unit, state: ManagementState, sync: () -> Unit) {
+fun BehaviorPanel(settings: AppSettings, update: (AppSettings) -> Unit, state: ManagementState,
+                  sync: () -> Unit, confirmRetention: (String) -> Unit) {
     var start by remember(settings.quietStart) { mutableStateOf(settings.quietStart) }
     var end by remember(settings.quietEnd) { mutableStateOf(settings.quietEnd) }
     var timeError by remember { mutableStateOf("") }
@@ -97,7 +98,7 @@ fun BehaviorPanel(settings: AppSettings, update: (AppSettings) -> Unit, state: M
         ChoiceRow("Recent conversation retention", settings.historyRetention, listOf("off", "session", "24h", "7d")) {
             if (it in listOf("24h", "7d")) persistentHistory = it else update(settings.copy(historyRetention = it))
         }
-        Text("Off sends no prior turns. Session keeps up to eight turns in RAM. 24h/7d require opt-in for a small device-only cache. Backend guards reject recognized private patterns but cannot classify every sensitive detail. Saved memories are separate.", style = MaterialTheme.typography.bodySmall)
+        Text("Off sends no prior messages. Session keeps chat in RAM. For a device-only cache, select 24h or 7d. Saved memories are separate.", style = MaterialTheme.typography.bodySmall)
         HorizontalDivider()
         Text("Proactive preferences", style = MaterialTheme.typography.titleMedium)
         Text("Scheduling is not implemented. These are saved preferences only; no check-ins or notifications will be sent.")
@@ -120,8 +121,8 @@ fun BehaviorPanel(settings: AppSettings, update: (AppSettings) -> Unit, state: M
     }
     persistentHistory?.let { mode -> AlertDialog(onDismissRequest = { persistentHistory = null },
         title = { Text("Keep recent chat turns for $mode?") },
-        text = { Text("This opts in to storing up to eight recent turns on this device. Conversation content may be personal; privacy guards are not comprehensive. Expired cached turns are removed when the app next reads or updates history. Session mode avoids disk history.") },
-        confirmButton = { TextButton(onClick = { update(settings.copy(historyRetention = mode)); persistentHistory = null }) { Text("Enable $mode retention") } },
+        text = { Text("Keep up to 200 recent messages or 256 KiB on this device. Chat can contain personal information. Expired messages are removed when the app reads or updates history.") },
+        confirmButton = { TextButton(onClick = { confirmRetention(mode); persistentHistory = null }) { Text("Enable $mode retention") } },
         dismissButton = { TextButton(onClick = { persistentHistory = null }) { Text("Cancel") } }) }
 }
 
