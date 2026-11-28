@@ -1,0 +1,95 @@
+package com.b7.companion
+
+import android.Manifest
+import androidx.activity.compose.setContent
+import org.json.JSONObject
+import android.content.SharedPreferences
+import android.content.pm.PackageManager
+import androidx.compose.ui.test.*
+import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.semantics.getOrNull
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.filters.SdkSuppress
+import androidx.test.platform.app.InstrumentationRegistry
+import org.junit.Rule
+import org.junit.Test
+import org.junit.Assume.assumeTrue
+import org.junit.rules.ExternalResource
+import org.junit.rules.RuleChain
+import org.junit.runner.RunWith
+
+@RunWith(AndroidJUnit4::class)
+@SdkSuppress(minSdkVersion = 33)
+class NavigationUiTest {
+    @Test fun emeraldGreenL1ResponseIsVisibleInMemoryScreen() {
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        val page = JSONObject(instrumentation.context.assets.open("emerald_l1_page.json").bufferedReader().use { it.readText() })
+        val state = ManagementState()
+        val prefs = instrumentation.targetContext.getSharedPreferences("b7_prefs", 0)
+        compose.runOnUiThread {
+            state.applyPage(JSONObject().put("page", page).put("storage", JSONObject()))
+            compose.activity.setContent { MemoryPanel(state, "http://127.0.0.1:1", prefs) {} }
+        }
+        compose.onNodeWithText("L1 (1)").assertExists()
+        compose.onNodeWithText("I like emerald green").assertIsDisplayed()
+        compose.onNodeWithText("L4 (0)").assertExists()
+    }
+    private val compose = createAndroidComposeRule<MainActivity>()
+    private val isolatedPreferences = object : ExternalResource() {
+        lateinit var prefs: SharedPreferences
+        var backup: Map<String, *> = emptyMap<String, Any>()
+        override fun before() {
+            val context = InstrumentationRegistry.getInstrumentation().targetContext
+            assumeTrue("Grant notification permission on the disposable test device before running UI tests.",
+                context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED)
+            prefs = context.getSharedPreferences("b7_prefs", 0)
+            backup = prefs.all.toMap()
+            // Do not contact a real backend or clear private device credentials.
+            prefs.edit().putString("backend_url", "http://127.0.0.1:1")
+                .putString("app_settings", AppSettings().toJson().toString()).commit()
+        }
+        override fun after() {
+            val edit = prefs.edit().clear()
+            backup.forEach { (key, value) -> when (value) {
+                is String -> edit.putString(key, value)
+                is Boolean -> edit.putBoolean(key, value)
+                is Int -> edit.putInt(key, value)
+                is Long -> edit.putLong(key, value)
+                is Float -> edit.putFloat(key, value)
+                is Set<*> -> edit.putStringSet(key, value.filterIsInstance<String>().toSet())
+            } }
+            edit.commit()
+        }
+    }
+    @get:Rule val rules: RuleChain = RuleChain.outerRule(isolatedPreferences).around(compose)
+
+    private fun navigate(label: String) { compose.onAllNodesWithText(label)[0].performScrollTo().performClick() }
+
+    @Test fun allSixDestinationsAndUnavailableFeaturesAreVisible() {
+        navigate("Personality")
+        compose.onNodeWithText("Humor: 2").assertExists()
+        navigate("Behavior")
+        compose.onNodeWithText("Follow-up questions").assertExists()
+        navigate("Voice & Vision")
+        compose.onNodeWithText("Voice session — unavailable").assertIsNotEnabled()
+        compose.onNodeWithText("Share screen — unavailable").assertIsNotEnabled()
+        navigate("Settings")
+        compose.onNodeWithText("Appearance").assertExists()
+        navigate("Memory")
+        compose.onNodeWithText("Search saved memories").assertExists()
+        navigate("Chat")
+        compose.onNodeWithText("Send").assertExists()
+    }
+
+    @Test fun clearAllRequiresPermanentMemoryConfirmationAndCanBeCancelled() {
+        navigate("Memory")
+        compose.waitUntil(10000) {
+            compose.onNodeWithText("Clear all").fetchSemanticsNode().config.getOrNull(SemanticsProperties.Disabled) == null
+        }
+        compose.onNodeWithText("Clear all").performClick()
+        compose.onNodeWithText("Confirm including L5").assertExists()
+        compose.onNodeWithText("Cancel").performClick()
+        compose.onNodeWithText("Confirm including L5").assertDoesNotExist()
+    }
+}

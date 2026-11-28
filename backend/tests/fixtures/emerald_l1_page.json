@@ -1,0 +1,26 @@
+{
+  "items": [
+    {
+      "id": 1,
+      "text": "I like emerald green",
+      "category": "preference",
+      "level": 1,
+      "activity": "unknown",
+      "revision": 1,
+      "created_at": "2026-11-27T12:00:00.000000+00:00",
+      "updated_at": "2026-11-27T12:00:00.000000+00:00",
+      "last_seen_at": "2026-11-27T12:00:00.000000+00:00",
+      "expires_at": "2026-11-28T12:00:00.000000+00:00"
+    }
+  ],
+  "total": 1,
+  "counts": {
+    "1": 1,
+    "2": 0,
+    "3": 0,
+    "4": 0,
+    "5": 0
+  },
+  "offset": 0,
+  "limit": 25
+}

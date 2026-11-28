@@ -1,0 +1,18 @@
+{
+  "message": "Hello",
+  "history": [],
+  "personality": {
+    "humor": 2,
+    "sarcasm": 1,
+    "friendliness": 3,
+    "directness": 3,
+    "response_length": "concise"
+  },
+  "conversation_id": "chat-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+  "behavior": {
+    "natural_style": true,
+    "follow_up_frequency": "rare",
+    "verbosity": "personality",
+    "history_retention": "session"
+  }
+}
