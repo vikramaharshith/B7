@@ -136,3 +136,34 @@ development backend with a separate memory directory. Confirm a fenced reply,
 retry a failed send, and restart after choosing 24h or 7d retention. Verify the
 restored transcript, a visible L1 record for a useful fact, and L5 consent
 before any permanent write.
+
+## Phase 3 semantic memory
+
+Full local verification reported 525 Python tests passed, 40 subtests passed,
+and one existing deprecation warning. Android `testDebugUnitTest`,
+`lintDebug`, and `assembleDebug` succeeded.
+
+- The model selects meaningful facts in its existing chat footer. A candidate
+  can use natural fragments or unfamiliar phrasing. Python still requires a
+  complete, verbatim clause from the current user message, applies local
+  privacy checks, and validates category, ownership, and revisions before
+  writing. The model cannot give itself write, deletion, or L5 authority.
+- When the first recall has no result, the model can suggest up to three
+  short search phrases alongside NONE. Python uses these for a second local
+  lookup in the same device's store. It appends up to three verified matches
+  to the existing reply. No second provider request is made. The model
+  cannot incorporate a fallback result into the prose it already generated.
+- Ambiguous corrections still require an explicit target. Equivalent
+  paraphrases are not universally deduplicated. Automatic L4 promotion uses
+  the store's existing positive-feedback and cross-day recurrence rule.
+  There is no new client feedback control. L5 still requires explicit consent.
+
+Use the Python PowerShell setup above, then run the focused checks below.
+They use synthetic responses and disposable memory stores.
+
+    python -m pytest tests/test_autonomous_memory.py tests/test_emerald_memory.py tests/test_memory_decisions.py tests/test_text_memory_boundary.py tests/test_response_contract_regression.py tests/test_memory.py tests/test_chat_memory.py -q --tb=short
+
+The carpentry and bicycling cases must recall woodworking and cycling after
+the backend state restarts and chat history is empty. A different device or
+an expired entry must produce no recall. A malformed footer or SQLite lookup
+error must preserve the original conversational response.

@@ -70,11 +70,18 @@ class Proposal(StrictModel):
 
 class DecisionBatch(StrictModel):
     proposals: tuple[Proposal, ...] = Field(min_length=1, max_length=MAX_PROPOSALS)
+    recall_terms: tuple[str, ...] = Field(default=(), max_length=3)
 
     @model_validator(mode="after")
     def exclusive_none(self):
         if len(self.proposals) != 1 and any(p.action == "NONE" for p in self.proposals):
             raise ValueError("NONE must stand alone")
+        if self.recall_terms and (
+            self.proposals[0].action != "NONE"
+            or any(not re.fullmatch(r"[\w-]{3,40}(?: [\w-]{2,40}){0,2}", term)
+                   or not any(letter.isalpha() for letter in term) for term in self.recall_terms)
+        ):
+            raise ValueError("Recall requires NONE and up to three short search phrases")
         return self
 
 

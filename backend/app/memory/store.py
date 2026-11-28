@@ -276,7 +276,7 @@ class MemoryStore:
 
     def _record(self, text, category, context_id, *, automatic, sensitivity,
                 fact_key=None, target_level=1, confirm_sensitive=False, promotion_ceiling=4,
-                classified_fact=False):
+                classified_fact=False, protect_long_term=False):
         text = check_text(text, category, automatic=automatic, sensitivity=sensitivity,
                           confirm_sensitive=confirm_sensitive, classified_fact=classified_fact)
         context_id = opaque_id(context_id)
@@ -286,8 +286,13 @@ class MemoryStore:
         with self._write() as db:
             self._expire(db, now)
             row, identity, value = self._match(db, text, category, fact_key, now)
-            if automatic and promotion_ceiling == 3 and row is not None and row["level"] > 3:
+            if automatic and row is not None and row["level"] > 3 and (protect_long_term or promotion_ceiling == 3):
                 raise MemoryConflict("Autonomous proposals cannot modify protected levels.")
+            if protect_long_term and db.execute(
+                """SELECT 1 FROM aliases WHERE normalized=? AND category<>? LIMIT 1""",
+                (normalize(text), category),
+            ).fetchone():
+                raise MemoryConflict("An existing memory already classifies this fact.")
             if row is None:
                 cursor = db.execute("""INSERT INTO memories
                     (text,category,normalized,identity,value,fact_key,level,created_at,updated_at,last_seen_at,expires_at,activity)
@@ -314,7 +319,7 @@ class MemoryStore:
             return self._memory(db, self._row(db, memory_id, now))
 
     def observe(self, text: str, category: str, context_id: str, *, sensitivity="unknown", fact_key=None,
-                promotion_ceiling=4, classified_fact=False) -> Memory:
+                promotion_ceiling=4, classified_fact=False, protect_long_term=False) -> Memory:
         """Caller must classify sensitivity; generic facts also require grounding.
 
         classified_fact is trusted Python attestation after proposal validation,
@@ -324,7 +329,7 @@ class MemoryStore:
             raise ValueError("Unsupported promotion ceiling")
         return self._record(text, category, context_id, automatic=True, sensitivity=sensitivity,
                             fact_key=fact_key, promotion_ceiling=promotion_ceiling,
-                            classified_fact=classified_fact)
+                            classified_fact=classified_fact, protect_long_term=protect_long_term)
 
     def remember(self, text: str, category: str, context_id: str, *, permanent=False,
                  permanent_confirmed=False, sensitivity="unknown", confirm_sensitive=False, fact_key=None,
@@ -355,7 +360,8 @@ class MemoryStore:
             rows = db.execute("SELECT * FROM memories WHERE expires_at IS NULL OR expires_at>? ORDER BY id", (stamp(now),)).fetchall()
             return [self._memory(db, row) for row in rows]
 
-    def recall(self, query: str, *, limit: int = 3, related_identities: tuple[str, ...] = (), categories: tuple[str, ...] = ()) -> list[MemorySummary]:
+    def recall(self, query: str, *, limit: int = 3, related_identities: tuple[str, ...] = (),
+               categories: tuple[str, ...] = (), phrases: tuple[str, ...] = ()) -> list[MemorySummary]:
         """Return only relevant live facts, never full histories or unlimited results."""
         if type(limit) is not int or not 1 <= limit <= 10:
             raise ValueError("Recall limit must be between 1 and 10.")
@@ -372,10 +378,22 @@ class MemoryStore:
                    "has", "are", "was", "for", "and", "its", "the", "our"}
         tokens = list(dict.fromkeys(word for word in re.findall(r"\w+", normalize(query))
                                    if 2 <= len(word) <= 64 and word not in ignored))[:6]
-        if not tokens and not related_identities and not categories:
+        if (not isinstance(phrases, tuple) or len(phrases) > 3
+                or any(not isinstance(phrase, str)
+                       or not re.fullmatch(r"[\w-]{3,40}(?: [\w-]{2,40}){0,2}", phrase)
+                       for phrase in phrases)):
+            raise ValueError("Invalid recall phrases.")
+        phrases = tuple(phrase for phrase in phrases
+                        if any(word not in ignored for word in phrase.split()))
+        if not tokens and not related_identities and not categories and not phrases:
             return []
         parts = ["CASE WHEN instr(' '||normalized||' ',?)>0 THEN 4 ELSE 0 END" for _ in tokens]
         parameters = tuple(" " + word + " " for word in tokens)
+        if phrases:
+            # Keep each model-supplied phrase intact. A partial phrase match
+            # is not evidence that the stored memory concerns its subject.
+            parts.extend("CASE WHEN instr(' '||normalized||' ',?)>0 THEN 2 ELSE 0 END" for _ in phrases)
+            parameters += tuple(" " + phrase + " " for phrase in phrases)
         if categories:
             parts.append("CASE WHEN category IN (" + ",".join("?" for _ in categories) + ") THEN 1 ELSE 0 END")
             parameters += categories

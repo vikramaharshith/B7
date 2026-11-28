@@ -527,7 +527,8 @@ class ChatMemory:
                     safe_reference = False
                 state.last_memory = None
                 query, categories = query_plan(message)
-                memories = store.recall(query, limit=3, categories=categories)
+                memories = [memory for memory in store.recall(query, limit=3, categories=categories)
+                            if autonomous_memory.eligible_for_recall(memory.text, memory.category)]
                 if len(memories) == 1 and safe_reference:
                     state.last_memory = memories[0].id
                 plan.recalled = bounded_facts([{"text": m.text.encode("utf-8")[:500].decode("utf-8", errors="ignore"), **({"project_status": m.activity} if m.category == "project" and m.activity != "unknown" else {})}
@@ -541,7 +542,8 @@ class ChatMemory:
                     plan.records = tuple(RecordSnapshot(r.id, owner, r.revision, r.text,
                         r.category, r.level, r.expires_at, autonomous_memory.slot(r.text),
                         normalize(r.text).split(" is ", 1)[1] if autonomous_memory.slot(r.text) else None) for r in records
-                        if r is not None and len(r.text.encode("utf-8")) <= 500 and r.category != "sensitive")
+                        if r is not None and len(r.text.encode("utf-8")) <= 500
+                        and autonomous_memory.eligible_for_recall(r.text, r.category))
                 event("retrieved", retrieved=len(plan.recalled))
             except PrivacyError:
                 event("privacy_rejected")
@@ -600,7 +602,7 @@ class ChatMemory:
                                     corrected = True
                                 else:
                                     saved = store.observe(proposal.fact, proposal.category, plan.context,
-                                                          sensitivity="non_sensitive", promotion_ceiling=3,
+                                                          sensitivity="non_sensitive", protect_long_term=True,
                                                           classified_fact=proposal.category == "fact")
                                 saved_items.append(saved)
                             if corrected:
@@ -640,6 +642,21 @@ class ChatMemory:
                 reply.strip(), re.I,
             ):
                 reply = "I have saved information for this device:\n" + "\n".join("- " + item["text"] for item in plan.recalled)
+            if plan.autonomous and not plan.recalled and not plan.reset_history:
+                terms = autonomous_memory.recall_terms(decisions, message)
+                if terms:
+                    try:
+                        matches = store.recall("", phrases=terms)
+                        facts = bounded_facts([
+                            {"text": memory.text[:500]} for memory in matches
+                            if autonomous_memory.eligible_for_recall(memory.text, memory.category)
+                        ])
+                    except (StorageBudgetExceeded, sqlite3.Error, OSError, ValueError):
+                        event("semantic_recall_unavailable")
+                    else:
+                        if facts:
+                            reply += "\n\nRelated saved memories:\n" + "\n".join("- " + item["text"] for item in facts)
+                            event("semantic_recall", retrieved=len(facts))
             state.allowed_history.extend((_turn_hash("user", message), _turn_hash("assistant", reply)))
             state.allowed_history = state.allowed_history[-16:]
             return reply, plan.reset_history

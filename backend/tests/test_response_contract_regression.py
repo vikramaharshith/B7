@@ -7,7 +7,6 @@ from fastapi.testclient import TestClient
 from app import provider
 from app.chat_memory import ChatMemory
 from app.main import app
-from app.autonomous_memory import ground
 
 
 @pytest.mark.parametrize("kind", ["none", "save", "invalid"])
@@ -27,9 +26,8 @@ def test_prompted_exact_shape_is_accepted_by_real_chat_response_path(tmp_path, m
         footer = system.split("Exact footer: <b7-memory>", 1)[1].split("</b7-memory>", 1)[0]
         template = {"reply": "Natural conversational reply", "decisions": json.loads(footer)}
         if kind == "save":
-            fact = ground(message)[0]
-            template["decisions"]["proposals"] = [{"action": "SAVE", "fact": fact.fact,
-                "category": fact.category, "evidence": [e.model_dump() for e in fact.evidence],
+            template["decisions"]["proposals"] = [{"action": "SAVE", "fact": message,
+                "category": "fact", "evidence": [{"message_id": "current", "start": 0, "end": len(message)}],
                 "record": None, "requires_clarification": False}]
         elif kind == "invalid":
             template["decisions"] = {"proposals": []}  # Invalid memory must not break the reply.

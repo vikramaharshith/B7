@@ -83,6 +83,10 @@ def env(tmp_path, monkeypatch):
     ("I prefer asymmetric page layouts.", "preference", "What layouts do I prefer?"),
     ("I use FreeCAD for parametric design.", "fact", "What do I use for design?"),
     ("My workshop mascot is a clockwork raven.", "fact", "What is my workshop mascot?"),
+    ("Big fan of linocut printmaking!", "interest", "What do I enjoy about linocut printmaking?"),
+    ("Paper planners over calendar apps for me.", "preference", "What planners do I prefer?"),
+    ("Next milestone on the bench is a modular synthesizer.", "project", "What synthesizer am I building?"),
+    ("Finishing the half marathon is the goal.", "goal", "What are my marathon goals?"),
 ])
 def test_ordinary_fact_commits_visible_and_retrieved_after_restart(env, text, category, question):
     _, client, send, browse, captured, _, restart, headers = env
@@ -108,7 +112,8 @@ def test_ordinary_fact_commits_visible_and_retrieved_after_restart(env, text, ca
 
 @pytest.mark.parametrize("message", ["Hello!", "Could we discuss aerial navigation?",
     "If I liked fencing, would I need a foil?", "I enjoy restoring sundials today.",
-    'My friend said "I enjoy restoring sundials."', "I enjoy it."])
+    'My friend said "I enjoy restoring sundials."', "I enjoy it.", "Do I enjoy restoring sundials?",
+    "No longer interested in restoring sundials."])
 def test_none_and_unfit_forced_save_do_not_mutate(env, message):
     _, _, send, browse, captured, *_ = env
     assert send(message).status_code == 200
@@ -204,7 +209,7 @@ def test_scalar_correction_and_cross_device_target(env):
     assert first not in json.dumps(captured[-1]) and text in json.dumps(captured[-1])
 
 
-def test_recurrence_requires_different_days_contexts_and_caps_at_l3(env):
+def test_recurrence_requires_different_days_contexts_and_feedback_for_l4(env):
     service, _, send, _, _, now, *_ = env
     text = "I enjoy restoring sundials."
     context = "chat-" + "c" * 32
@@ -215,11 +220,18 @@ def test_recurrence_requires_different_days_contexts_and_caps_at_l3(env):
         now[0] += timedelta(hours=20)
         send(text, envelope(proposal(text)))
     assert len(store.list()) == 1 and store.list()[0].level == 3
-    store.feedback(store.list()[0].id, True, "feedback-context")
     for _ in range(65):
         now[0] += timedelta(days=1)
         send(text, envelope(proposal(text)))
     assert store.list()[0].level == 3
+    store.feedback(store.list()[0].id, True, "feedback-context")
+    now[0] += timedelta(days=1)
+    send(text, envelope(proposal(text)))
+    assert store.list()[0].level == 4 and store.list()[0].expires_at is None
+    before = store.list()[0]
+    now[0] += timedelta(days=1)
+    send(text, envelope(proposal(text)))
+    assert store.list()[0] == before
 
 
 def test_forget_expiry_and_explicit_l5_still_server_owned(env):
@@ -318,8 +330,8 @@ def test_unknown_grounding_is_rejected_before_sqlite_write(env, monkeypatch):
     service, _, send, browse, *_ = env
     text = "I use FreeCAD for mechanical design."
     original = autonomous_memory.ground
-    monkeypatch.setattr(autonomous_memory, "ground", lambda message:
-                        tuple(replace(g, sensitivity="unknown") for g in original(message)))
+    monkeypatch.setattr(autonomous_memory, "ground", lambda message, proposals:
+                        tuple(replace(g, sensitivity="unknown") for g in original(message, proposals)))
     with service._scope():
         store = service._store(service.owner(A))[0]
 
@@ -339,3 +351,43 @@ def test_model_cannot_supply_python_fact_classification_flag(env):
     item["classified_fact"] = True
     result = send(text, envelope(item))
     assert "memory_write" not in result.json() and browse()["total"] == 0
+
+
+def test_duplicate_wording_with_different_category_never_creates_second_record(env):
+    _, _, send, browse, *_ = env
+    text = "Big fan of linocut printmaking."
+    first = send(text, envelope(proposal(text))).json()["memory_write"]
+    response = send(text, envelope(proposal(text, "preference")))
+    assert response.status_code == 200 and "memory_write" not in response.json()
+    page = browse()
+    assert page["total"] == 1 and page["items"][0]["id"] == first["id"]
+
+
+@pytest.mark.parametrize("failure", ["invalid_lookup", "sqlite", "sensitive"])
+def test_optional_semantic_lookup_preserves_answer_without_exposing_unverified_context(env, monkeypatch, failure):
+    import sqlite3
+
+    service, _, send, _, captured, *_ = env
+    with service._scope():
+        store = service._store(service.owner(A))[0]
+        if failure == "sensitive":
+            store.remember("My medical treatment involves carving workshops.", "sensitive", "seed",
+                           confirm_sensitive=True)
+        else:
+            store.remember("I enjoy wood carving.", "interest", "seed")
+    if failure == "sqlite":
+        original_recall = store.recall
+
+        def unavailable(query, **kwargs):
+            if kwargs.get("phrases"):
+                raise sqlite3.OperationalError("synthetic lookup failure")
+            return original_recall(query, **kwargs)
+
+        monkeypatch.setattr(store, "recall", unavailable)
+    terms = ["carving", "wood carving", "whittling", "woodcraft"] if failure == "invalid_lookup" else ["carving"]
+    reply = "Try a simple beginner project."
+    footer = json.dumps({"proposals": [NONE], "recall_terms": terms})
+    response = send("Any ideas for whittling?", reply + "\n<b7-memory>" + footer + "</b7-memory>")
+    assert response.status_code == 200 and response.json()["reply"] == reply
+    assert "memory_write" not in response.json() and len(captured) == 1
+    assert "carving" not in json.dumps(captured[0])

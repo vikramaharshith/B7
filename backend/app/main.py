@@ -161,7 +161,7 @@ async def chat(request: ChatRequest, http_request: Request,
             if memory_unavailable:
                 messages[0]["content"] += " Persistent memory is temporarily unavailable for this turn. Do not confirm any memory operation."
             if plan and plan.autonomous:
-                messages[0]["content"] += memory_instructions(plan.records, request.message)
+                messages[0]["content"] += memory_instructions(plan.records, request.message, allow_recall=not plan.recalled)
                 chat_context(messages, len(history), len(plan.recalled))
                 completion = await provider.complete_memory(messages)
                 answer, decisions = completion.reply, completion.decisions
@@ -184,7 +184,7 @@ async def chat(request: ChatRequest, http_request: Request,
             if private_context_sent:
                 answer = "I couldn't verify your recent memory changes. Please send your message again."
             reset_history = True
-    if memory_unavailable and mode == "groq":
+    if mode == "groq" and (plan is None or memory_unavailable):
         answer = verified_reply(answer)
     history_allowed = False
     if request.behavior is not None and not reset_history:
