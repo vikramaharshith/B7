@@ -113,6 +113,23 @@ def test_render_rejects_untrusted_direct_http_with_spoofed_headers(render, peer)
     assert result.status_code == 403
 
 
+@pytest.mark.parametrize("peer", ["127.0.0.1", "::1", "::ffff:127.0.0.1"])
+def test_render_loopback_headers_alone_cannot_prove_tls(
+    render_diagnostics, monkeypatch, caplog, peer,
+):
+    monkeypatch.setattr(provider, "api_key", lambda: pytest.fail("Denied request reached the handler"))
+    direct = TestClient(app, base_url=f"http://{RENDER_HOST}", client=(peer, 12345))
+    response = direct.post("/chat", json=PHONE_CHAT, headers={
+        **RENDER_TLS,
+        "X-Forwarded-Host": RENDER_HOST,
+        "Rndr-Id": "deadbeef-cafe-4bad",
+        "CF-Ray": "deadbeef00000000-DFW",
+        "X-B7-Device-Token": TOKEN_A,
+    })
+    assert response.status_code == 403
+    assert caplog.records[-1].getMessage().endswith("status=403 check=socket_peer_loopback")
+
+
 def test_render_rejects_insecure_ambiguous_and_wrong_host_requests(render):
     auth = ("X-B7-Device-Token", TOKEN_A)
     for headers in ([auth], [auth, ("X-Forwarded-Proto", "http")],

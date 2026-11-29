@@ -60,6 +60,7 @@ the request ID, status, and first failed check.
 | Status / check | Meaning |
 | --- | --- |
 | 403 / `host_*` | The origin request's Host was missing, duplicated, or did not match Render's configured hostname. |
+| 403 / `socket_peer_loopback` | The origin socket peer was loopback. A public HTTPS request can reach this check after TLS termination. |
 | 403 / `socket_peer_*` | The actual socket peer was absent or outside the accepted Render ingress boundary. |
 | 403 / `forwarded_proto_*` | The checked peer passed, but the forwarded scheme was missing, ambiguous, or different from `https`. |
 | 403 / `route_forbidden_after_ingress` | Ingress and enrollment passed. The endpoint rejected the request afterward. |
@@ -68,6 +69,16 @@ the request ID, status, and first failed check.
 
 Share only the status and check code. Remove the diagnostic variable or set
 it to `0` after the probe. Keep `B7_MEMORY_DIAGNOSTICS=0`.
+
+If a public HTTPS probe returns `socket_peer_loopback`, the current Render
+profile will deny private requests on that ingress path. Keep proxy-header
+parsing disabled. Ask Render Support whether the platform exclusively controls
+that loopback connection to the application port for this Free service, and
+which inbound scheme signal the edge sets and protects from caller-supplied
+values. Supply the UTC timestamp and Render's response `Rndr-Id` for the
+unauthenticated probe. Render documents `Rndr-Id` for request tracing. Its value
+is not a verified proxy credential. Any change to the loopback policy depends
+on establishing a trusted origin boundary for this service.
 
 [Render Web Services](https://render.com/docs/web-services) ·
 [Free services](https://render.com/docs/free) ·
