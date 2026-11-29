@@ -1,6 +1,7 @@
 """Production ingress and enrollment policy, separate from chat and memory."""
 from dataclasses import dataclass
 from ipaddress import ip_address, ip_network
+import logging
 import os
 import re
 
@@ -13,11 +14,21 @@ OWNER = re.compile(r"[0-9a-f]{64}")
 DNS_NAME = re.compile(r"(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z](?:[a-z0-9-]{0,61}[a-z0-9])?")
 SHARED_IPV4 = ip_network("100.64.0.0/10")
 EDGE_POP = re.compile(r"[a-z]{3}[0-9]{1,4}")
+logger = logging.getLogger("uvicorn.error")
 
 
 def single_header(request: Request, name: str) -> str:
     values = request.headers.getlist(name)
     return values[0] if len(values) == 1 else ""
+
+
+def header_count_failure(request: Request, name: str, label: str) -> str | None:
+    count = len(request.headers.getlist(name))
+    if count == 0:
+        return label + "_missing"
+    if count > 1:
+        return label + "_duplicate"
+    return None
 
 
 def ip_address_or_none(host):
@@ -40,42 +51,70 @@ class ProductionConfig:
     host: str
     owners: frozenset[str]
     ingress: str = "railway"
+    ingress_diagnostics: bool = False
 
-    def secure(self, request: Request) -> bool:
+    def transport_failure(self, request: Request) -> str | None:
+        failure = header_count_failure(request, "host", "host")
+        if failure:
+            return failure
         if single_header(request, "host").lower() != self.host:
-            return False
+            return "host_mismatch"
         if request.scope["scheme"] == "https":
-            return True
-        if request.scope["scheme"] != "http" or request.client is None:
-            return False
+            return None
+        if request.scope["scheme"] != "http":
+            return "scheme_unsupported"
+        if request.client is None:
+            return "socket_peer_missing"
         if self.ingress == "render-free":
             # Render Free's public socket is reachable only via its TLS-terminating
             # edge; public HTTP is redirected and Free denies inbound private
             # traffic. Never use this mode on a service with private ingress.
             # Forwarded-Proto is a consistency check after the socket-peer check.
             address = ip_address_or_none(request.client.host)
-            return (address is not None and not address.is_loopback
-                    and internal_edge_peer(str(address))
-                    and single_header(request, "x-forwarded-proto") == "https")
+            if address is None:
+                return "socket_peer_not_ip"
+            if address.is_loopback:
+                return "socket_peer_loopback"
+            if not internal_edge_peer(str(address)):
+                return "socket_peer_noninternal"
+            failure = header_count_failure(request, "x-forwarded-proto", "forwarded_proto")
+            if failure:
+                return failure
+            proto = single_header(request, "x-forwarded-proto")
+            if "," in proto:
+                return "forwarded_proto_multiple_values"
+            return None if proto == "https" else "forwarded_proto_not_https"
         # Only the isolated platform edge is allowed to terminate TLS. Uvicorn
         # leaves the ASGI peer/scheme untouched, and the edge sets both headers.
-        return (
+        railway_trusted = (
             internal_edge_peer(request.client.host)
             and EDGE_POP.fullmatch(single_header(request, "x-railway-edge")) is not None
             and single_header(request, "x-forwarded-proto") == "https"
             and single_header(request, "x-forwarded-host").lower() == self.host
         )
+        return None if railway_trusted else "railway_edge_untrusted"
 
-    def enrolled(self, request: Request) -> bool:
+    def enrollment_failure(self, request: Request) -> str | None:
         if request.scope["path"] == "/chat":
+            failure = header_count_failure(request, "x-b7-device-token", "device_token")
+            if failure:
+                return failure
             token = single_header(request, "x-b7-device-token")
         else:
             auth = single_header(request, "authorization")
             token = auth[7:] if auth.startswith("Bearer ") else ""
         try:
-            return ChatMemory.owner(token) in self.owners
+            owner = ChatMemory.owner(token)
         except ValueError:
-            return False
+            return "device_token_invalid"
+        if not self.owners:
+            return "enrollment_allowlist_empty"
+        return None if owner in self.owners else "device_not_enrolled"
+
+    def log_chat_denial(self, request_id: str, status: int, check: str) -> None:
+        if self.ingress == "render-free" and self.ingress_diagnostics:
+            # Only server-generated IDs and fixed result codes reach the log.
+            logger.warning("b7_render_chat_denied request_id=%s status=%d check=%s", request_id, status, check)
 
 
 def production_config() -> ProductionConfig | None:
@@ -109,4 +148,5 @@ def production_config() -> ProductionConfig | None:
     owners = frozenset(part.strip() for part in allowed.split(",")) if allowed else frozenset()
     if any(not OWNER.fullmatch(owner) for owner in owners):
         raise RuntimeError("B7_ALLOWED_DEVICE_OWNERS must contain SHA-256 device fingerprints.")
-    return ProductionConfig(host, owners, ingress)
+    diagnostics = os.getenv("B7_RENDER_INGRESS_DIAGNOSTICS", "0") == "1"
+    return ProductionConfig(host, owners, ingress, diagnostics)

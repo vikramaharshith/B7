@@ -9,7 +9,7 @@ from app.chat_memory import ChatMemory
 from app.deployment import production_config
 from app.main import app
 from app.memory_snapshot import restore, snapshot
-from app import serve
+from app import provider, serve
 from app.serve import mounted_memory_path
 
 HOST = "b7.example.net"
@@ -35,6 +35,57 @@ def render(monkeypatch):
     monkeypatch.setitem(app.state._state, "phone_memory_only", True)
     monkeypatch.setitem(app.state._state, "memory", None)
     return TestClient(app, base_url=f"http://{RENDER_HOST}", client=("10.0.0.4", 12345))
+
+
+@pytest.fixture
+def render_diagnostics(render, monkeypatch):
+    monkeypatch.setenv("B7_RENDER_INGRESS_DIAGNOSTICS", "1")
+    monkeypatch.setitem(app.state._state, "production", production_config())
+    return render
+
+
+@pytest.mark.parametrize("peer,headers,check", [
+    ("10.0.0.4", {"Host": "private-host.invalid"}, "host_mismatch"),
+    ("127.0.0.1", RENDER_TLS, "socket_peer_loopback"),
+    ("198.51.100.4", RENDER_TLS, "socket_peer_noninternal"),
+    ("10.0.0.4", {}, "forwarded_proto_missing"),
+    ("10.0.0.4", {"X-Forwarded-Proto": "private-header-value"}, "forwarded_proto_not_https"),
+    ("10.0.0.4", {"X-Forwarded-Proto": "https,http"}, "forwarded_proto_multiple_values"),
+    ("10.0.0.4", [("X-Forwarded-Proto", "https"), ("X-Forwarded-Proto", "http")], "forwarded_proto_duplicate"),
+])
+def test_render_logs_first_transport_failure_without_request_data(render_diagnostics, caplog, peer, headers, check):
+    client = TestClient(app, base_url=f"http://{RENDER_HOST}", client=(peer, 12345))
+    response = client.post("/chat", headers=[
+        ("X-B7-Device-Token", TOKEN_A), *(headers.items() if isinstance(headers, dict) else headers),
+    ], json={**PHONE_CHAT, "message": "private-message-value",
+             "phone_memory": {"records": [{"text": "private-memory-value"}]}})
+    assert response.status_code == 403
+    request_id = response.headers["X-B7-Request-ID"]
+    assert [record.getMessage() for record in caplog.records if record.name == "uvicorn.error"] == [
+        f"b7_render_chat_denied request_id={request_id} status=403 check={check}"]
+    assert all(value not in caplog.text for value in (TOKEN_A, peer, RENDER_HOST, "private-"))
+    assert check not in response.text
+
+
+def test_render_distinguishes_enrollment_denial_without_calling_provider(render_diagnostics, caplog, monkeypatch):
+    monkeypatch.setattr(provider, "api_key", lambda: pytest.fail("Denied request reached the handler"))
+    for token, check in [(None, "device_token_missing"), ("invalid", "device_token_invalid"),
+                         (UNKNOWN, "device_not_enrolled")]:
+        headers = {**RENDER_TLS, **({"X-B7-Device-Token": token} if token is not None else {})}
+        response = render_diagnostics.post("/chat", headers=headers, json=PHONE_CHAT)
+        assert response.status_code == 401
+        request_id = response.headers["X-B7-Request-ID"]
+        assert caplog.records[-1].getMessage() == (
+            f"b7_render_chat_denied request_id={request_id} status=401 check={check}")
+    assert UNKNOWN not in caplog.text
+
+
+def test_render_health_and_denials_do_not_log_when_diagnostics_disabled(render, caplog, monkeypatch):
+    monkeypatch.delenv("B7_RENDER_INGRESS_DIAGNOSTICS", raising=False)
+    monkeypatch.setitem(app.state._state, "production", production_config())
+    assert render.get("/health").status_code == 200
+    assert render.post("/chat", json=PHONE_CHAT).status_code == 403
+    assert "b7_render_chat_denied" not in caplog.text
 
 
 def test_render_edge_accepts_https_only_and_authenticates(render):

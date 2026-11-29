@@ -42,6 +42,33 @@ verify the instance's raw ingress peer, forwarded scheme and settings with
 sanitized metadata. Keep the security checks enabled. Free services can
 take about a minute to wake after inactivity.
 
+### Diagnosing a Render chat 403
+
+Set `B7_RENDER_INGRESS_DIAGNOSTICS=1` on Render and run the revision containing
+this diagnostic. Leave the existing production, enrollment, and HTTPS settings
+in place. Use a request with no credentials or chat content so FastAPI cannot
+start inference. In PowerShell:
+
+```powershell
+curl.exe -i --max-time 100 --json '{}' https://b7-backend.onrender.com/chat
+```
+
+Match the `X-B7-Request-ID` response header with the
+`b7_render_chat_denied` line in Render application logs. It contains only
+the request ID, status, and first failed check.
+
+| Status / check | Meaning |
+| --- | --- |
+| 403 / `host_*` | The origin request's Host was missing, duplicated, or did not match Render's configured hostname. |
+| 403 / `socket_peer_*` | The actual socket peer was absent or outside the accepted Render ingress boundary. |
+| 403 / `forwarded_proto_*` | The checked peer passed, but the forwarded scheme was missing, ambiguous, or different from `https`. |
+| 403 / `route_forbidden_after_ingress` | Ingress and enrollment passed. The endpoint rejected the request afterward. |
+| 401 / `device_token_missing` | The unauthenticated probe passed the HTTPS gate. Confirm the Pixel uses the same URL and check enrollment separately. |
+| 401 / `device_token_invalid`, `device_token_duplicate`, `enrollment_allowlist_empty`, or `device_not_enrolled` | Enrollment failed after the HTTPS gate passed. |
+
+Share only the status and check code. Remove the diagnostic variable or set
+it to `0` after the probe. Keep `B7_MEMORY_DIAGNOSTICS=0`.
+
 [Render Web Services](https://render.com/docs/web-services) ·
 [Free services](https://render.com/docs/free) ·
 [Platform variables](https://render.com/docs/environment-variables)

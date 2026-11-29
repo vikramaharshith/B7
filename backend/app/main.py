@@ -84,13 +84,18 @@ async def private_cache_policy(request, call_next):
     policy = request.app.state.production
     try:
         if policy and not (path == "/health" and request.method in ("GET", "HEAD")):
-            if not policy.secure(request):
+            if failure := policy.transport_failure(request):
                 response = JSONResponse({"detail": "Private B7 access requires HTTPS."}, status_code=403)
-            elif not policy.enrolled(request):
+            elif failure := policy.enrollment_failure(request):
                 response = JSONResponse({"detail": "This device is not enrolled on this backend."}, status_code=401)
             else:
                 request.scope["scheme"] = "https"
                 response = await call_next(request)
+            if path == "/chat":
+                if failure:
+                    policy.log_chat_denial(request_id, response.status_code, failure)
+                elif response.status_code == 403:
+                    policy.log_chat_denial(request_id, 403, "route_forbidden_after_ingress")
         else:
             response = await call_next(request)
     finally:
