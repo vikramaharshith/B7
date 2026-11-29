@@ -8,6 +8,7 @@
         <intent><action android:name="android.intent.action.TTS_SERVICE" /></intent>
     </queries>
     <application android:label="B7" android:theme="@style/Theme.B7"
+        android:icon="@mipmap/ic_launcher" android:roundIcon="@mipmap/ic_launcher_round"
         android:usesCleartextTraffic="${b7Cleartext}" android:allowBackup="false">
         <!-- Local-network HTTP is for development ONLY; production must use HTTPS. -->
         <activity android:name=".MainActivity" android:exported="true">
