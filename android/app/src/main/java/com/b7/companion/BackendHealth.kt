@@ -20,9 +20,10 @@ internal enum class HealthStatus(val label: String) {
 }
 
 internal object BackendHealth {
-    private const val WAKE_WINDOW_MS = 95_000L
+    private val renderHealth = URI.create("https://b7-backend.onrender.com/health").toURL()
+    private const val WAKE_WINDOW_MS = 120_000L
     private const val RETRY_DELAY_MS = 10_000L
-    private const val MAX_ATTEMPTS = 10
+    private const val MAX_ATTEMPTS = 12
     private const val MAX_BODY_BYTES = 4096
 
     internal enum class Result { ONLINE, RETRY, UNREACHABLE, UNAVAILABLE }
@@ -30,14 +31,20 @@ internal object BackendHealth {
     // The caller supplies a URL normalized by ChatApi. This probe uses HTTPS only.
     suspend fun check(
         baseUrl: String,
-        probe: suspend (URL) -> Result = { request(it) },
+        fetch: suspend (URL, (HttpURLConnection) -> Result) -> Result = ::request,
         wait: suspend (Long) -> Unit = { delay(it) },
+        timeoutMs: Long = WAKE_WINDOW_MS,
     ): HealthStatus {
         if (!baseUrl.startsWith("https://")) return HealthStatus.UNAVAILABLE
         val url = URI.create("$baseUrl/health").toURL()
-        return withTimeoutOrNull(WAKE_WINDOW_MS) {
+        if (url.host.trimEnd('.').equals(renderHealth.host, ignoreCase = true)) return HealthStatus.UNAVAILABLE
+        return withTimeoutOrNull(timeoutMs) {
+            // Only the gateway can verify readiness. A Render response may be a wake page.
+            if (fetch(renderHealth) { probeConnection(it, wakeOnly = true) } == Result.UNAVAILABLE) {
+                return@withTimeoutOrNull HealthStatus.UNAVAILABLE
+            }
             repeat(MAX_ATTEMPTS) { attempt ->
-                when (probe(url)) {
+                when (fetch(url) { probeConnection(it) }) {
                     Result.ONLINE -> return@withTimeoutOrNull HealthStatus.ONLINE
                     Result.UNAVAILABLE -> return@withTimeoutOrNull HealthStatus.UNAVAILABLE
                     Result.UNREACHABLE -> return@withTimeoutOrNull HealthStatus.UNREACHABLE
@@ -48,14 +55,14 @@ internal object BackendHealth {
         } ?: HealthStatus.UNREACHABLE
     }
 
-    private suspend fun request(url: URL): Result = withContext(Dispatchers.IO) {
+    private suspend fun request(url: URL, probe: (HttpURLConnection) -> Result): Result = withContext(Dispatchers.IO) {
         suspendCancellableCoroutine { continuation ->
             val result = try {
                 val connection = url.openConnection() as HttpURLConnection
                 continuation.invokeOnCancellation { connection.disconnect() }
                 try {
                     if (!continuation.isActive) return@suspendCancellableCoroutine
-                    probeConnection(connection)
+                    probe(connection)
                 } finally {
                     connection.disconnect()
                 }
@@ -68,7 +75,7 @@ internal object BackendHealth {
         }
     }
 
-    internal fun probeConnection(connection: HttpURLConnection): Result {
+    internal fun probeConnection(connection: HttpURLConnection, wakeOnly: Boolean = false): Result {
         connection.requestMethod = "GET"
         connection.instanceFollowRedirects = false
         connection.useCaches = false
@@ -76,8 +83,12 @@ internal object BackendHealth {
         connection.readTimeout = 15_000
         connection.setRequestProperty("Accept", "application/json")
         val status = connection.responseCode
-        if (status == 408 || status in 500..599) return Result.RETRY
+        if (status == 404) return Result.UNAVAILABLE
+        if (wakeOnly || status == 408 || status in 500..599) return Result.RETRY
         if (status != 200) return Result.UNAVAILABLE
+        if (connection.contentType?.substringBefore(';')?.trim().equals("text/html", ignoreCase = true)) {
+            return Result.RETRY
+        }
         return connection.inputStream.use { stream ->
             val bytes = ByteArray(MAX_BODY_BYTES + 1)
             var size = 0
