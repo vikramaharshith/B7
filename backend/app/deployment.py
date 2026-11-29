@@ -1,5 +1,6 @@
 """Production ingress and enrollment policy, separate from chat and memory."""
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+from hmac import compare_digest
 from ipaddress import ip_address, ip_network
 import logging
 import os
@@ -14,6 +15,8 @@ OWNER = re.compile(r"[0-9a-f]{64}")
 DNS_NAME = re.compile(r"(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z](?:[a-z0-9-]{0,61}[a-z0-9])?")
 SHARED_IPV4 = ip_network("100.64.0.0/10")
 EDGE_POP = re.compile(r"[a-z]{3}[0-9]{1,4}")
+ORIGIN_KEY = re.compile(r"[A-Za-z0-9_-]{43,128}")
+ORIGIN_HEADER = "x-b7-origin-key"
 logger = logging.getLogger("uvicorn.error")
 
 
@@ -52,6 +55,7 @@ class ProductionConfig:
     owners: frozenset[str]
     ingress: str = "railway"
     ingress_diagnostics: bool = False
+    render_origin_key: str | None = field(default=None, repr=False)
 
     def transport_failure(self, request: Request) -> str | None:
         failure = header_count_failure(request, "host", "host")
@@ -59,6 +63,8 @@ class ProductionConfig:
             return failure
         if single_header(request, "host").lower() != self.host:
             return "host_mismatch"
+        if self.render_origin_key is not None:
+            return self.render_gateway_failure(request)
         if request.scope["scheme"] == "https":
             return None
         if request.scope["scheme"] != "http":
@@ -93,6 +99,22 @@ class ProductionConfig:
             and single_header(request, "x-forwarded-host").lower() == self.host
         )
         return None if railway_trusted else "railway_edge_untrusted"
+
+    def render_gateway_failure(self, request: Request) -> str | None:
+        # With gateway auth enabled, require proof on every private request.
+        # Render's HTTP origin hop is only accepted from a local ingress peer.
+        if request.scope["scheme"] == "http":
+            if request.client is None or not internal_edge_peer(request.client.host):
+                return "render_origin_peer_untrusted"
+        elif request.scope["scheme"] != "https":
+            return "scheme_unsupported"
+        failure = header_count_failure(request, ORIGIN_HEADER, "render_origin_key")
+        if failure:
+            return failure
+        key = single_header(request, ORIGIN_HEADER)
+        if not ORIGIN_KEY.fullmatch(key) or not compare_digest(key, self.render_origin_key):
+            return "render_origin_key_invalid"
+        return None
 
     def enrollment_failure(self, request: Request) -> str | None:
         if request.scope["path"] == "/chat":
@@ -149,4 +171,7 @@ def production_config() -> ProductionConfig | None:
     if any(not OWNER.fullmatch(owner) for owner in owners):
         raise RuntimeError("B7_ALLOWED_DEVICE_OWNERS must contain SHA-256 device fingerprints.")
     diagnostics = os.getenv("B7_RENDER_INGRESS_DIAGNOSTICS", "0") == "1"
-    return ProductionConfig(host, owners, ingress, diagnostics)
+    origin_key = os.getenv("B7_RENDER_ORIGIN_KEY")
+    if origin_key is not None and (ingress != "render-free" or not ORIGIN_KEY.fullmatch(origin_key)):
+        raise RuntimeError("B7_RENDER_ORIGIN_KEY requires Render Free and a 43–128 character base64url value.")
+    return ProductionConfig(host, owners, ingress, diagnostics, origin_key)

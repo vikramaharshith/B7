@@ -44,6 +44,42 @@ take about a minute to wake after inactivity.
 
 ### Diagnosing a Render chat 403
 
+#### Authenticated gateway for a loopback origin
+
+If Render reports `socket_peer_loopback`, use the Worker in
+`backend/render-gateway` on Cloudflare's Free plan. The public entry point is
+the Worker's HTTPS `workers.dev` URL. It forwards only `GET /health` and
+`POST /chat` to the fixed HTTPS Render origin, strips incoming origin and
+forwarding headers, and adds a private credential. Render checks that
+credential before device enrollment and accepts its loopback origin hop
+only with that proof. Public Render chat requests without proof fail with
+403 even if they carry a valid device token. The public health route remains
+available. Use this route only if you are comfortable with Cloudflare
+processing the HTTPS requests in front of Render.
+
+1. From `backend/render-gateway`, run `npx wrangler login` then
+   `npx wrangler deploy` in your Cloudflare Free account. If you use a
+   different Render service, update the fixed HTTPS origin in `worker.mjs`
+   before deployment.
+2. Generate a separate random key with
+   `python -c "import secrets; print(secrets.token_urlsafe(32))"` in a private
+   terminal. Enter it into the interactive `npx wrangler secret put B7_RENDER_ORIGIN_KEY`
+   prompt and set the same value in Render's environment as
+   `B7_RENDER_ORIGIN_KEY`. Keep it out of Git, logs and the Pixel. Keep the
+   other Render production variables and the Render origin hostname in place.
+3. Prepare HTTPS enrollment in the Pixel app for the **Worker URL**. Set
+   `B7_ALLOWED_DEVICE_OWNERS` in Render to that URL's fingerprint and save
+   the Worker URL in the app. The Worker sends the existing device-token
+   header through to Render, and Render still rejects unknown devices.
+4. With the Groq key unset for a demo smoke test, check `/health` and send
+   an empty unauthenticated JSON POST to `/chat` on both URLs. Expect 403
+   on Render and 401 on the Worker. Then verify enrolled chat via the Worker.
+
+[Worker public URLs](https://developers.cloudflare.com/workers/configuration/routing/workers-dev/) ·
+[Worker secrets](https://developers.cloudflare.com/workers/configuration/secrets/)
+
+#### Inspect the current Render listener
+
 Set `B7_RENDER_INGRESS_DIAGNOSTICS=1` on Render and run the revision containing
 this diagnostic. Leave the existing production, enrollment, and HTTPS settings
 in place. Use a request with no credentials or chat content so FastAPI cannot

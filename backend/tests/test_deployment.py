@@ -130,6 +130,38 @@ def test_render_loopback_headers_alone_cannot_prove_tls(
     assert caplog.records[-1].getMessage().endswith("status=403 check=socket_peer_loopback")
 
 
+def test_render_gateway_authenticates_loopback_without_forwarding_headers(render, monkeypatch):
+    key = "G" * 43
+    monkeypatch.setenv("B7_RENDER_ORIGIN_KEY", key)
+    config = production_config()
+    assert key not in repr(config)
+    monkeypatch.setitem(app.state._state, "production", config)
+    client = TestClient(app, base_url=f"http://{RENDER_HOST}", client=("127.0.0.1", 12345))
+    auth = ("X-B7-Device-Token", TOKEN_A)
+    proof = ("X-B7-Origin-Key", key)
+    for headers in ([auth], [auth, *RENDER_TLS.items()],
+                    [auth, ("X-B7-Origin-Key", "A" * 43), *RENDER_TLS.items()],
+                    [auth, proof, proof]):
+        assert client.post("/chat", json=PHONE_CHAT, headers=headers).status_code == 403
+    assert client.post("/chat", json=PHONE_CHAT, headers=[proof]).status_code == 401
+    assert client.post("/chat", json=PHONE_CHAT, headers=[
+        proof, ("X-B7-Device-Token", UNKNOWN),
+    ]).status_code == 401
+    never_inside = TestClient(app, base_url=f"http://{RENDER_HOST}", client=("198.51.100.3", 12345))
+    assert never_inside.post("/chat", json=PHONE_CHAT, headers=[proof, auth]).status_code == 403
+    assert render.post("/chat", json=PHONE_CHAT, headers=[auth, *RENDER_TLS.items()]).status_code == 403
+    result = client.post("/chat", json=PHONE_CHAT, headers=[proof, auth])
+    assert result.status_code == 200
+    assert result.json()["phone_memory"] == {"proposals": [], "recall_terms": []}
+    assert key not in result.text
+
+
+def test_render_gateway_rejects_invalid_secret_configuration(render, monkeypatch):
+    monkeypatch.setenv("B7_RENDER_ORIGIN_KEY", "short")
+    with pytest.raises(RuntimeError, match="B7_RENDER_ORIGIN_KEY"):
+        production_config()
+
+
 def test_render_rejects_insecure_ambiguous_and_wrong_host_requests(render):
     auth = ("X-B7-Device-Token", TOKEN_A)
     for headers in ([auth], [auth, ("X-Forwarded-Proto", "http")],
