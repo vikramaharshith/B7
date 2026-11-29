@@ -13,6 +13,8 @@ internal const val MAX_REQUEST_MESSAGES = 8
 object HistoryCache {
     private const val MAX_CACHE_BYTES = 262_144
     private const val EXPANDED_RETENTION = "extended_history_retention"
+    private const val DRAFT_RETENTION = "keep_chat_drafts"
+    private const val DRAFT_PREFIX = "chat_draft_"
     private fun key(backend: String) = "chat_history_" + MessageDigest.getInstance("SHA-256")
         .digest(ChatApi.normalizeBaseUrl(backend).toByteArray(Charsets.UTF_8)).joinToString("") { "%02x".format(it.toInt() and 255) }
 
@@ -30,10 +32,45 @@ object HistoryCache {
         val edit = prefs.edit().remove(EXPANDED_RETENTION)
         prefs.all.keys.filter { it.startsWith("chat_history_") }.forEach { edit.remove(it) }
         edit.apply()
+        setDraftRetention(prefs, false)
     }
 
     fun clear(prefs: SharedPreferences, backend: String) {
         prefs.edit().remove(key(backend)).apply()
+    }
+
+    fun retainsDrafts(prefs: SharedPreferences): Boolean = prefs.getBoolean(DRAFT_RETENTION, false)
+
+    fun setDraftRetention(prefs: SharedPreferences, enabled: Boolean) {
+        val edit = prefs.edit().putBoolean(DRAFT_RETENTION, enabled)
+        if (!enabled) prefs.all.keys.filter { it.startsWith(DRAFT_PREFIX) }.forEach { edit.remove(it) }
+        edit.apply()
+    }
+
+    private fun draftKey(backend: String) = DRAFT_PREFIX + key(backend).removePrefix("chat_history_")
+
+    fun saveDraft(prefs: SharedPreferences, backend: String, mode: String, draft: String, now: Long) {
+        if (!retainsDrafts(prefs) || mode !in listOf("24h", "7d")) return
+        val key = draftKey(backend)
+        val edit = prefs.edit()
+        if (draft.isBlank() || draft.codePointCount(0, draft.length) > 8000) edit.remove(key)
+        else edit.putString(key, JSONObject().put("text", draft).put("timestamp", now).toString())
+        edit.apply()
+    }
+
+    fun loadDraft(prefs: SharedPreferences, backend: String, mode: String, now: Long): String? {
+        if (!retainsDrafts(prefs) || mode !in listOf("24h", "7d")) return null
+        val key = draftKey(backend)
+        val saved = prefs.getString(key, null) ?: return null
+        val text = runCatching {
+            val draft = JSONObject(saved)
+            val timestamp = draft.getLong("timestamp")
+            val content = draft.getString("text")
+            content.takeIf { it.isNotBlank() && it.codePointCount(0, it.length) <= 8000
+                && timestamp in 0..now && now - timestamp < ttl(mode) }
+        }.getOrNull()
+        if (text == null) prefs.edit().remove(key).apply()
+        return text
     }
 
     private fun approved(pair: List<HistoryTurn>, mode: String, now: Long): Boolean =

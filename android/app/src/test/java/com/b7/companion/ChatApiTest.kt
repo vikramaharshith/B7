@@ -16,6 +16,44 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class ChatApiTest {
+    @Test fun dictatedDraftCanBeEditedAndOnlyExplicitSubmitSendsIt() {
+        withBackend(200, """{"reply":"Hello there.","mode":"groq","history_allowed":true}""", "a".repeat(43)) { url, received ->
+            withChatState(url) { chat, prefs, complete ->
+                val spoken = mutableListOf<String>()
+                chat.onCompletedAiReply = { spoken += it }
+                // Use the same fixed authenticated credential expected by the test origin.
+                DeviceIdentity.getOrCreate(prefs, url)
+                val key = prefs.all.keys.single { it.startsWith("device_memory_identity_") }
+                prefs.edit().putString(key, "a".repeat(43)).apply()
+                val session = DictationSession()
+                session.tap(true, true)
+                session.complete(chat.message, "Hello word")?.let { chat.message = it }
+                assertEquals("", received())
+                assertTrue(chat.lines.isEmpty())
+                chat.message = "Hello world"
+                chat.submit(url, awake = true)
+                complete()
+                assertEquals("Hello world", JSONObject(received()).getString("message"))
+                assertEquals(listOf("Hello there."), spoken)
+                chat.switchBackend("https://another.example")
+                chat.switchBackend(url)
+                assertEquals(listOf("Hello there."), spoken)
+            }
+        }
+    }
+
+    @Test fun phoneProposalsAreNeverTreatedAsServerReceipts() {
+        val response = """{"reply":"Memory saved.","mode":"groq","memory_write":{"id":7,"level":5},"phone_memory":{"proposals":[],"recall_terms":["intarsia"]}}"""
+        withBackend(200, response) { url, received ->
+            val reply = ChatApi.send(url, "I like mosaic woodwork.", emptyList(),
+                deviceToken = "a".repeat(43), conversationId = "chat-" + "1".repeat(32),
+                phoneRecords = org.json.JSONArray(), phoneWrites = false)
+            assertNull(reply.memoryLevel)
+            assertEquals("No memory change was confirmed on this phone.", reply.text)
+            assertEquals("intarsia", reply.recallTerms?.getString(0))
+            assertFalse(JSONObject(received()).getJSONObject("phone_memory").getBoolean("allow_writes"))
+        }
+    }
     private fun withChatState(url: String, test: (ChatState, TestPreferences, () -> Unit) -> Unit) {
         val main = LinkedBlockingQueue<Runnable>()
         val worker = Executors.newSingleThreadExecutor()
@@ -144,6 +182,32 @@ class ChatApiTest {
             ChatApi.send(url, "Hello", emptyList(), deviceToken = "a".repeat(43),
                 conversationId = "chat-" + "b".repeat(32), behavior = AppSettings().behaviorJson())
             assertJsonEquals(JSONObject(fixture.readText()), JSONObject(received()))
+        }
+    }
+
+    @Test fun phoneMemoryPayloadMatchesFastApiWithWritesEnabledAndDisabled() {
+        val fixture = generateSequence(File(System.getProperty("user.dir"))) { it.parentFile }
+            .map { File(it, "backend/tests/fixtures/android_phone_chat.json") }.first { it.isFile }
+        for (allowWrites in listOf(true, false)) {
+            val expected = JSONObject(fixture.readText())
+            val records = if (allowWrites) org.json.JSONArray().put(JSONObject()
+                .put("id", 7).put("revision", 2).put("text", "I make small sculptures from driftwood.")
+                .put("category", "project").put("level", 3)) else org.json.JSONArray()
+            if (!allowWrites) {
+                expected.getJSONObject("phone_memory").put("records", org.json.JSONArray()).put("allow_writes", false)
+            }
+            val token = "a".repeat(43)
+            val response = """{"reply":"A reply","mode":"demo","phone_memory":{"proposals":[],"recall_terms":[]}}"""
+            withBackend(200, response, token) { url, received ->
+                val reply = ChatApi.send(url, "What do I make from driftwood?",
+                    listOf(ChatMessage("user", "Hello"), ChatMessage("assistant", "Hi")),
+                    deviceToken = token, conversationId = "chat-" + "b".repeat(32),
+                    behavior = AppSettings().behaviorJson(), phoneRecords = records, phoneWrites = allowWrites)
+                assertJsonEquals(expected, JSONObject(received()))
+                assertFalse(received().contains(token))
+                assertEquals("A reply", reply.text)
+                assertNull(reply.memoryId)
+            }
         }
     }
 
@@ -333,6 +397,49 @@ class ChatApiTest {
                 val error = assertThrows(ChatException::class.java) { ChatApi.send(url, "Hi", emptyList()) }
                 assertTrue(error.message.orEmpty().contains("Invalid backend response"))
             }
+        }
+    }
+
+    @Test fun draftAndHistoryStayScopedAcrossBackendSwitchAndRestart() {
+        val first = "http://127.0.0.1:9"
+        val second = "https://other.example"
+        val prefs = TestPreferences()
+        val now = System.currentTimeMillis()
+        val context = "chat-" + "c".repeat(32)
+        val turns = listOf(HistoryTurn(ChatMessage("user", "Question"), now, true),
+            HistoryTurn(ChatMessage("assistant", "Answer"), now, true))
+        prefs.edit().putString("backend_url", first).apply()
+        AppSettings(historyRetention = "24h").save(prefs)
+        HistoryCache.setDraftRetention(prefs, true)
+        HistoryCache.save(prefs, first, "24h", context, turns, now)
+        val worker = Executors.newSingleThreadExecutor()
+        try {
+            val state = ChatState(worker) { }
+            state.configureDevice(prefs)
+            assertEquals(listOf("You", "B7"), state.lines.map { it.speaker })
+            assertEquals("Answer", state.lines.last().text)
+            state.message = "Unsent note"
+            state.persistDraft()
+            assertEquals("Answer", state.lines.last().text)
+            state.switchBackend(second)
+            assertTrue(state.lines.isEmpty())
+            assertTrue(state.message.isEmpty())
+            state.message = "Other backend draft"
+            state.persistDraft()
+            state.switchBackend(first)
+            assertEquals("Unsent note", state.message)
+            assertEquals("Answer", state.lines.last().text)
+            assertEquals("Other backend draft", HistoryCache.loadDraft(prefs, second, "24h", System.currentTimeMillis()))
+
+            val restarted = ChatState(worker) { }
+            restarted.configureDevice(prefs)
+            assertEquals("Unsent note", restarted.message)
+            assertEquals("Answer", restarted.lines.last().text)
+            restarted.switchBackend(second)
+            assertEquals("Other backend draft", restarted.message)
+            assertTrue(restarted.lines.isEmpty())
+        } finally {
+            worker.shutdownNow()
         }
     }
 }

@@ -1,7 +1,6 @@
 package com.b7.companion
 
 import android.Manifest
-import android.app.Activity
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
@@ -52,10 +51,4 @@ class SleepReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         setAwake(context, false)
     }
-}
-
-fun requestNotificationPermission(activity: Activity) {
-    if (Build.VERSION.SDK_INT >= 33 &&
-        activity.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
-    ) activity.requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 7)
 }

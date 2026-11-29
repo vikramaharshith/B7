@@ -36,24 +36,40 @@ class ChatState internal constructor(
     var mode by mutableStateOf("")
         private set
     val lines = mutableStateListOf<ChatLine>()
+    internal var onCompletedAiReply: ((String) -> Unit)? = null
     private val history = ArrayDeque<HistoryTurn>()
     private val drafts = LinkedHashMap<String, String>()
     private var pendingDraft: Pair<String, String>? = null
     @Volatile private var cleared = false
     private var devicePrefs: SharedPreferences? = null
+    private var phoneStore: (() -> PhoneMemoryStore)? = null
+    private val phoneCommands = PhoneMemoryCommands()
     private var conversationId = newConversation()
     private var historyBackend: String? = null
-    private var backendGeneration = 0
-    private var historyGeneration = 0
+    @Volatile private var backendGeneration = 0
+    @Volatile private var historyGeneration = 0
 
     fun configureDevice(prefs: SharedPreferences) {
         devicePrefs = prefs
         if (historyBackend == null) switchBackend(prefs.getString("backend_url", "http://192.168.1.10:8000").orEmpty())
     }
 
+    internal fun usePhoneMemory(source: () -> PhoneMemoryStore) {
+        phoneStore = source
+    }
+
+    fun persistDraft() {
+        val prefs = devicePrefs ?: return
+        val address = historyBackend ?: return
+        if (!HistoryCache.retainsDrafts(prefs)) return
+        val draft = message.ifBlank { pendingDraft?.takeIf { it.first == address }?.second.orEmpty() }
+        HistoryCache.saveDraft(prefs, address, AppSettings.load(prefs).historyRetention, draft, System.currentTimeMillis())
+    }
+
     fun switchBackend(value: String) {
         val address = try { ChatApi.normalizeBaseUrl(value) } catch (_: IllegalArgumentException) { return }
         if (historyBackend == address) return
+        persistDraft()
         historyBackend?.let { previous ->
             val draft = message.ifBlank { pendingDraft?.takeIf { it.first == previous }?.second.orEmpty() }
             if (draft.isNotBlank()) {
@@ -70,7 +86,10 @@ class ChatState internal constructor(
         conversationId = newConversation()
         val prefs = devicePrefs ?: return
         try {
-            val cached = HistoryCache.load(prefs, address, AppSettings.load(prefs).historyRetention, System.currentTimeMillis())
+            val retention = AppSettings.load(prefs).historyRetention
+            val now = System.currentTimeMillis()
+            if (message.isEmpty()) message = HistoryCache.loadDraft(prefs, address, retention, now).orEmpty()
+            val cached = HistoryCache.load(prefs, address, retention, now)
             if (cached != null) {
                 conversationId = cached.conversation
                 history.addAll(cached.turns)
@@ -128,11 +147,61 @@ class ChatState internal constructor(
         message = ""
         busy = true
         error = ""
+        persistDraft()
         worker.execute {
             val result = runCatching {
                 if (prefs == null) throw ChatException("Device identity unavailable. Reopen B7 before sending.")
+                val source = phoneStore
+                if (source == null) {
+                    val token = DeviceIdentity.getOrCreate(prefs, address)
+                    return@runCatching ChatApi.send(address, input, prior, personality, token, context, settings.behaviorJson())
+                }
+                if (DeviceIdentity.containsCapability(prefs, input)) throw ChatException("Private device credentials cannot be sent or saved.")
+                val store = runCatching { source() }.getOrNull()
+                if (store == null && PhoneMemoryCommands.isControl(input)) {
+                    throw ChatException("On-device memory couldn't be opened. No memory change was made.")
+                }
+                if (store != null) {
+                    try {
+                        phoneCommands.handle(store, context, input)?.let { return@runCatching it }
+                    } catch (_: Exception) {
+                        if (PhoneMemoryCommands.isControl(input)) throw ChatException("Memory command could not be verified. Open Memory to review it.")
+                    }
+                }
                 val token = DeviceIdentity.getOrCreate(prefs, address)
-                ChatApi.send(address, input, prior, personality, token, context, settings.behaviorJson())
+                val projection = store?.let {
+                    runCatching { synchronized(it) { Triple(it.epoch(), it.context(input, token), !it.blocked()) } }.getOrNull()
+                }
+                val epoch = projection?.first
+                val records = projection?.second?.takeIf { address.startsWith("https://") } ?: org.json.JSONArray()
+                val safePrior = prior.filterNot { DeviceIdentity.containsCapability(prefs, it.content) }
+                val reply = ChatApi.send(address, input, safePrior, personality, token, context, settings.behaviorJson(), records,
+                    phoneWrites = projection?.third == true)
+                if (generation != backendGeneration || contextGeneration != historyGeneration || cleared) return@runCatching reply
+                if (store != null && epoch != null) {
+                    val current = runCatching { store.epoch() }.getOrNull()
+                    if (current != epoch && (current != null || records.length() > 0)) {
+                        throw ChatException("Memory changed while B7 was replying. Send the message again.")
+                    }
+                }
+                val corrected = runCatching {
+                    store != null && epoch != null && reply.proposals?.let {
+                        store.applyProposals(epoch, records, it, input, context, token)
+                    } == true
+                }.getOrDefault(false)
+                if (corrected) return@runCatching reply.copy(text = "I updated the matching memory on this phone.", resetHistory = true)
+                phoneCommands.noteTurn(context, input)
+                val related = runCatching recall@{
+                    val terms = reply.recallTerms ?: return@recall emptyList<String>()
+                    if (records.length() != 0 || terms.length() > 3 || store == null) return@recall emptyList<String>()
+                    val query = (0 until terms.length()).map { terms.getString(it) }
+                    if (query.any { !Regex("""[\p{L}\p{N}_-]{3,40}(?: [\p{L}\p{N}_-]{2,40}){0,2}""").matches(it) })
+                        return@recall emptyList<String>()
+                    store.context(query.joinToString(" "), token).objects().map { it.getString("text") }
+                }.getOrDefault(emptyList())
+                if (related.isEmpty()) reply
+                else reply.copy(text = reply.text + "\n\nRelated saved memories on this phone:\n" +
+                    related.joinToString("\n") { "- $it" }, historyAllowed = false)
             }
             if (cleared) return@execute
             dispatch(Runnable {
@@ -146,16 +215,21 @@ class ChatState internal constructor(
                     message = input
                     error = if (contextGeneration != historyGeneration) "Chat history changed. Send your message again."
                         else (failure as? ChatException)?.message ?: "Unable to send. Try again."
+                    persistDraft()
                     return@Runnable
                 }
                 val reply = result.getOrThrow()
+                persistDraft()
                 val currentSettings = prefs?.let { AppSettings.load(it) } ?: settings
-                val display = reply.text + (reply.memoryLevel?.let { "\n\nSaved to L$it (verified by backend)" } ?: "")
+                val display = reply.text + (reply.memoryLevel?.let {
+                    "\n\nSaved to L$it (" + if (reply.mode == "local") "verified on this phone)" else "verified by backend)"
+                } ?: "")
                 lines.add(ChatLine("B7", display))
                 if (reply.resetHistory) {
                     // Explicit commands may require a follow-up in this same conversation.
                     clearCachedHistory()
-                } else if (currentSettings.historyRetention != "off") {
+                } else if (currentSettings.historyRetention != "off" &&
+                    (phoneStore == null || reply.mode != "local" && reply.historyAllowed)) {
                     history.addLast(HistoryTurn(ChatMessage("user", input), now, reply.historyAllowed))
                     history.addLast(HistoryTurn(ChatMessage("assistant", reply.text), now, reply.historyAllowed))
                     while (history.size > MAX_TRANSCRIPT_MESSAGES) history.removeFirst()
@@ -165,12 +239,15 @@ class ChatState internal constructor(
                 }
                 while (lines.size > MAX_TRANSCRIPT_MESSAGES) lines.removeAt(0)
                 mode = reply.mode
+                val speak = onCompletedAiReply
+                if (speak != null) completedSpeech(reply)?.let(speak)
             })
         }
     }
 
     override fun onCleared() {
         cleared = true
+        onCompletedAiReply = null
         worker.shutdownNow()
     }
 }

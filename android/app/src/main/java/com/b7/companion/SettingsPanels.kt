@@ -8,15 +8,25 @@ import android.net.Uri
 import android.os.Build
 import android.provider.Settings
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import kotlin.math.roundToInt
+import java.util.Locale
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.LifecycleOwner
@@ -47,37 +57,50 @@ fun NumberSetting(label: String, value: Int, max: Int = 4, change: (Int) -> Unit
     Slider(value = value.toFloat(), onValueChange = {
         val next = it.roundToInt().coerceIn(0, max)
         if (next != value) change(next)
-    }, valueRange = 0f..max.toFloat(), steps = max - 1)
+    }, valueRange = 0f..max.toFloat(), steps = max - 1,
+        modifier = Modifier.semantics { contentDescription = label })
 }
 
 @Composable
 fun ToggleSetting(label: String, checked: Boolean, enabled: Boolean = true, change: (Boolean) -> Unit) {
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
         Text(label, Modifier.weight(1f))
-        Switch(checked = checked, enabled = enabled, onCheckedChange = change)
+        Switch(checked = checked, enabled = enabled, onCheckedChange = change,
+            modifier = Modifier.semantics { contentDescription = label })
     }
 }
 
 @Composable
 fun ManagementStatus(state: ManagementState) {
-    if (state.busy) LinearProgressIndicator(Modifier.fillMaxWidth())
-    if (state.error.isNotEmpty()) Text(state.error, color = MaterialTheme.colorScheme.error)
-    if (state.status.isNotEmpty()) Text(state.status, style = MaterialTheme.typography.bodySmall)
+    val error = state.error.isNotEmpty()
+    val notice = if (error) state.error else if (state.busy) "Working…" else state.status
+    if (notice.isNotEmpty()) {
+        Text(notice, color = if (error) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
+            style = MaterialTheme.typography.bodyMedium, modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite })
+    }
+}
+
+@Composable
+private fun SettingsPage(title: String, supporting: String? = null, content: @Composable ColumnScope.() -> Unit) {
+    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(top = 12.dp, bottom = 24.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp)) {
+        ScreenTitle(title, supporting)
+        content()
+    }
 }
 
 @Composable
 fun PersonalityPanel(settings: AppSettings, update: (AppSettings) -> Unit, state: ManagementState, sync: () -> Unit) {
-    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Text("Personality", style = MaterialTheme.typography.titleLarge)
-        Text("Changes save on this device and apply to your next chat message.")
+    SettingsPage("Personality", "Changes apply to your next message.") {
         val p = settings.personality
+        Panel {
         NumberSetting("Humor", p.humor) { update(settings.copy(personality = p.copy(humor = it))) }
         NumberSetting("Sarcasm", p.sarcasm) { update(settings.copy(personality = p.copy(sarcasm = it))) }
         NumberSetting("Friendliness", p.friendliness) { update(settings.copy(personality = p.copy(friendliness = it))) }
         NumberSetting("Directness", p.directness) { update(settings.copy(personality = p.copy(directness = it))) }
         ChoiceRow("Response length", p.responseLength, PersonalityPreferences.RESPONSE_LENGTHS) { update(settings.copy(personality = p.copy(responseLength = it))) }
         if (settings.verbosity != "personality") Text("Behavior currently overrides response length: ${settings.verbosity}.")
-        OutlinedTextField(value = "", onValueChange = {}, enabled = false, label = { Text("Custom instructions — not supported") }, modifier = Modifier.fillMaxWidth())
+        }
         Button(onClick = sync, enabled = !state.busy) { Text("Sync settings with backend") }
         ManagementStatus(state)
     }
@@ -85,37 +108,44 @@ fun PersonalityPanel(settings: AppSettings, update: (AppSettings) -> Unit, state
 
 @Composable
 fun BehaviorPanel(settings: AppSettings, update: (AppSettings) -> Unit, state: ManagementState,
-                  sync: () -> Unit, confirmRetention: (String) -> Unit) {
-    var start by remember(settings.quietStart) { mutableStateOf(settings.quietStart) }
-    var end by remember(settings.quietEnd) { mutableStateOf(settings.quietEnd) }
+                  sync: () -> Unit, retainDraft: Boolean, changeDraftRetention: (Boolean) -> Unit,
+                  confirmRetention: (String) -> Unit) {
+    var start by rememberSaveable(settings.quietStart) { mutableStateOf(settings.quietStart) }
+    var end by rememberSaveable(settings.quietEnd) { mutableStateOf(settings.quietEnd) }
     var timeError by remember { mutableStateOf("") }
-    var persistentHistory by remember { mutableStateOf<String?>(null) }
-    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Text("Chat behavior", style = MaterialTheme.typography.titleLarge)
+    var persistentHistory by rememberSaveable { mutableStateOf<String?>(null) }
+    SettingsPage("Chat behavior") {
+        Panel {
         ToggleSetting("Natural conversation style", settings.naturalStyle) { update(settings.copy(naturalStyle = it)) }
         ChoiceRow("Follow-up questions", settings.followUps, listOf("never", "rare", "sometimes")) { update(settings.copy(followUps = it)) }
         ChoiceRow("Response verbosity", settings.verbosity, listOf("personality", "concise", "balanced", "detailed")) { update(settings.copy(verbosity = it)) }
+        }
+        Panel {
+        Text("Conversation history", style = MaterialTheme.typography.titleMedium)
         ChoiceRow("Recent conversation retention", settings.historyRetention, listOf("off", "session", "24h", "7d")) {
             if (it in listOf("24h", "7d")) persistentHistory = it else update(settings.copy(historyRetention = it))
         }
         Text("Off sends no prior messages. Session keeps chat in RAM. For a device-only cache, select 24h or 7d. Saved memories are separate.", style = MaterialTheme.typography.bodySmall)
-        HorizontalDivider()
+        if (settings.historyRetention in listOf("24h", "7d")) {
+            ToggleSetting("Keep drafts on this device", retainDraft, change = changeDraftRetention)
+            Text("Keeps unsent messages and failed drafts for the selected retention period. Drafts may contain personal information.", style = MaterialTheme.typography.bodySmall)
+        }
+        }
+        Panel {
         Text("Proactive preferences", style = MaterialTheme.typography.titleMedium)
         Text("Scheduling is not implemented. These are saved preferences only; no check-ins or notifications will be sent.")
         ToggleSetting("Enable when scheduling becomes available", settings.proactiveEnabled) { update(settings.copy(proactiveEnabled = it)) }
         NumberSetting("Teasing intensity", settings.teasing) { update(settings.copy(teasing = it)) }
         ChoiceRow("Check-in frequency", settings.checkIn, listOf("daily", "weekly", "monthly")) { update(settings.copy(checkIn = it)) }
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            OutlinedTextField(start, { start = it }, label = { Text("Quiet start HH:mm") }, singleLine = true, modifier = Modifier.weight(1f))
-            OutlinedTextField(end, { end = it }, label = { Text("Quiet end HH:mm") }, singleLine = true, modifier = Modifier.weight(1f))
-        }
+        OutlinedTextField(start, { start = it }, label = { Text("Quiet hours start (HH:mm)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+        OutlinedTextField(end, { end = it }, label = { Text("Quiet hours end (HH:mm)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
         OutlinedButton(onClick = {
             try { update(settings.copy(quietStart = start, quietEnd = end)); timeError = "" }
             catch (ex: IllegalArgumentException) { timeError = ex.message.orEmpty() }
         }) { Text("Save quiet hours") }
         if (timeError.isNotEmpty()) Text(timeError, color = MaterialTheme.colorScheme.error)
         NumberSetting("Maximum notifications per day", settings.dailyLimit, 10) { update(settings.copy(dailyLimit = it)) }
-        Button(enabled = false, onClick = {}) { Text("Start proactive scheduling — unavailable") }
+        }
         Button(onClick = sync, enabled = !state.busy) { Text("Sync settings with backend") }
         ManagementStatus(state)
     }
@@ -127,32 +157,125 @@ fun BehaviorPanel(settings: AppSettings, update: (AppSettings) -> Unit, state: M
 }
 
 @Composable
-fun VoiceVisionPanel(activity: Activity, settings: AppSettings, update: (AppSettings) -> Unit) {
-    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        Text("Voice & Vision", style = MaterialTheme.typography.titleLarge)
-        Text("Voice, screen sharing and camera are not implemented. Saving a preference does not enable them or request permissions.")
-        ChoiceRow("Future voice preference", settings.voiceName, listOf("default", "calm", "bright")) { update(settings.copy(voiceName = it)) }
-        ChoiceRow("Future speaking speed", settings.voiceSpeed, listOf("slow", "normal", "fast")) { update(settings.copy(voiceSpeed = it)) }
+internal fun VoiceVisionPanel(activity: Activity, voice: VoiceSettings, output: AndroidSpeechOutput,
+                             updateVoice: (VoiceSettings) -> Unit) {
+    var chooser by remember { mutableStateOf("") }
+    val lifecycle = (activity as LifecycleOwner).lifecycle
+    DisposableEffect(lifecycle, output) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) output.prepare()
+        }
+        lifecycle.addObserver(observer)
+        onDispose { lifecycle.removeObserver(observer) }
+    }
+    SettingsPage("Privacy and permissions") {
+        Panel {
+            val notifications = Build.VERSION.SDK_INT < 33 || permissionGranted(activity, Manifest.permission.POST_NOTIFICATIONS)
+            Text("Notifications", style = MaterialTheme.typography.titleMedium)
+            Text(if (notifications) "Allowed by Android." else "Turned off in Android.")
+            Text("Awake allows chat while B7 is open. The optional notification opens B7 or switches it to Sleep.",
+                style = MaterialTheme.typography.bodyMedium)
+            OutlinedButton(onClick = { activity.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                Uri.parse("package:${activity.packageName}"))) }) { Text("Open Android app settings") }
+        }
+        Panel {
+        Text("Voice", style = MaterialTheme.typography.titleMedium)
+        ToggleSetting("Spoken replies", voice.spokenReplies) { updateVoice(voice.copy(spokenReplies = it)) }
+        OutlinedButton(onClick = { chooser = "voice" }) {
+            Text(if (voice.voiceId.isEmpty()) "Voice · Android default" else "Voice · " + voice.voiceId, maxLines = 2)
+        }
+        Text("Speaking speed · " + voice.speed + "×")
+        Slider(value = voice.speed, onValueChange = { updateVoice(voice.copy(speed = it)) },
+            valueRange = 0.5f..2f, steps = 5, modifier = Modifier.semantics { contentDescription = "Speaking speed" })
+        val selectedLanguage = if (voice.recognitionLanguage.isEmpty()) "System default"
+            else Locale.forLanguageTag(voice.recognitionLanguage).getDisplayName()
+        OutlinedButton(onClick = { chooser = "language" }) { Text("Dictation language · " + selectedLanguage) }
         val mic = permissionGranted(activity, Manifest.permission.RECORD_AUDIO)
-        Text("Microphone permission: ${if (mic) "granted by Android" else "not granted / not requested"}.")
-        Button(enabled = false, onClick = {}) { Text("Voice session — unavailable") }
-        Text("Screen sharing: inactive. Android requires fresh user consent for each session.")
-        Button(enabled = false, onClick = {}) { Text("Share screen — unavailable") }
-        Text("Camera: future integration. No camera permission is requested.")
-        Button(enabled = false, onClick = {}) { Text("Camera — unavailable") }
+        Text(if (mic) "Microphone permission is granted." else "B7 asks for microphone permission when you tap Dictation.")
+        Text("Dictation prefers on-device recognition. Your Android speech provider may use the internet when on-device recognition is unavailable.",
+            style = MaterialTheme.typography.bodySmall)
+        if (output.notice.isNotEmpty()) Text(output.notice, style = MaterialTheme.typography.bodySmall)
+        }
+    }
+    if (chooser.isNotEmpty()) {
+        val choosingVoice = chooser == "voice"
+        val options = if (choosingVoice) listOf("" to "Android default") +
+            output.voices.map { it.name to (it.locale.getDisplayName() + " · " + it.name) }
+        else remember {
+            listOf("" to "System default") + Locale.getISOLanguages()
+                .map { it to Locale.forLanguageTag(it).getDisplayName() }.sortedBy { it.second }
+        }
+        AlertDialog(onDismissRequest = { chooser = "" },
+            title = { Text(if (choosingVoice) "Installed offline voices" else "Dictation language") },
+            text = {
+                LazyColumn(Modifier.heightIn(max = 360.dp)) {
+                    items(options) { (id, label) ->
+                        TextButton(onClick = {
+                            updateVoice(if (choosingVoice) voice.copy(voiceId = id) else voice.copy(recognitionLanguage = id))
+                            chooser = ""
+                        }, modifier = Modifier.fillMaxWidth()) { Text(label) }
+                    }
+                }
+            },
+            confirmButton = { TextButton(onClick = { chooser = "" }) { Text("Done") } })
     }
 }
 
 @Composable
-fun GeneralPanel(activity: Activity, settings: AppSettings, update: (AppSettings) -> Unit,
-                 address: String, saveAddress: (String) -> Unit, awake: Boolean, setAwakeState: (Boolean) -> Unit,
-                 state: ManagementState, sync: () -> Unit, load: () -> Unit, openMemory: () -> Unit) {
-    var draft by remember(address) { mutableStateOf(address) }
+private fun SettingsLink(label: String, supporting: String, open: () -> Unit) {
+    Surface(onClick = open, modifier = Modifier.fillMaxWidth(), shape = MaterialTheme.shapes.medium,
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)) {
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Text(label, style = MaterialTheme.typography.titleMedium)
+            Text(supporting, color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium)
+        }
+    }
+}
+
+@Composable
+fun GeneralPanel(settings: AppSettings, update: (AppSettings) -> Unit,
+                 address: String, saveAddress: (String) -> Unit,
+                 state: ManagementState, sync: () -> Unit, load: () -> Unit, navigate: (Destination) -> Unit,
+                 prepareCloud: (String, Boolean) -> String) {
+    var draft by rememberSaveable(address) { mutableStateOf(address) }
     var connectionError by remember { mutableStateOf("") }
-    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        Text("Settings", style = MaterialTheme.typography.titleLarge)
-        ToggleSetting("Awake", awake) { setAwakeState(it) }
+    var fingerprint by remember(draft) { mutableStateOf("") }
+    var migrationTarget by remember { mutableStateOf<String?>(null) }
+    fun enroll(target: String, migrate: Boolean) {
+        try {
+            fingerprint = prepareCloud(target, migrate)
+            connectionError = ""
+        } catch (ex: IllegalArgumentException) {
+            connectionError = ex.message.orEmpty()
+        } catch (ex: ChatException) {
+            connectionError = ex.message.orEmpty()
+        }
+    }
+    migrationTarget?.let { target ->
+        AlertDialog(onDismissRequest = { migrationTarget = null },
+            title = { Text("Carry over device identity?") },
+            text = { Text("Only continue if you control $target. This lets that backend access the same device namespace after you migrate its SQLite data.") },
+            confirmButton = { TextButton(onClick = {
+                migrationTarget = null
+                enroll(target, true)
+            }) { Text("Carry over identity") } },
+            dismissButton = { TextButton(onClick = { migrationTarget = null }) { Text("Cancel") } })
+    }
+    SettingsPage("Settings") {
+        SettingsLink("Personality", "Tone, humor, and response length") { navigate(Destination.PERSONALITY) }
+        SettingsLink("Chat behavior", "Conversation history, drafts, and proactive preferences") { navigate(Destination.BEHAVIOR) }
+        SettingsLink("Privacy and permissions", "Notifications and future voice preferences") { navigate(Destination.VOICE_VISION) }
+        Panel {
+        Text("Memory & autonomy", style = MaterialTheme.typography.titleMedium)
+        Text("B7 can save useful non-sensitive facts automatically. Permanent memories require your confirmation.")
+        Text("Saved memories use the phone’s 1 GB budget. Open Memory to review levels, export, or move your existing memories.")
+        OutlinedButton(onClick = { navigate(Destination.MEMORY) }) { Text("Manage memory and storage") }
+        }
+        Panel {
         ChoiceRow("Appearance", settings.darkMode, listOf("system", "light", "dark")) { update(settings.copy(darkMode = it)) }
+        }
+        Panel {
         Text("Backend connection", style = MaterialTheme.typography.titleMedium)
         OutlinedTextField(draft, { draft = it }, label = { Text("Python backend URL") }, singleLine = true, modifier = Modifier.fillMaxWidth())
         Button(onClick = {
@@ -160,21 +283,24 @@ fun GeneralPanel(activity: Activity, settings: AppSettings, update: (AppSettings
             catch (ex: IllegalArgumentException) { connectionError = ex.message.orEmpty() }
         }, enabled = !state.busy) { Text("Save backend address") }
         if (connectionError.isNotEmpty()) Text(connectionError)
-        Text("Private management uses a random secret, not a public device ID. HTTPS is required. Trusted LAN HTTP testing needs backend B7_ALLOW_INSECURE_MEMORY_HTTP=1.", style = MaterialTheme.typography.bodySmall)
+        if (draft.trim().startsWith("https://")) {
+            OutlinedButton(onClick = { enroll(draft, false) }, enabled = !state.busy) { Text("Prepare HTTPS enrollment") }
+            if (draft.trim().trimEnd('/') != address) {
+                OutlinedButton(onClick = { migrationTarget = draft.trim() }, enabled = !state.busy) {
+                    Text("Use current memory identity")
+                }
+            }
+            if (fingerprint.isNotEmpty()) {
+                Text("Device fingerprint for backend enrollment", style = MaterialTheme.typography.labelLarge)
+                SelectionContainer { Text(fingerprint) }
+            }
+        }
+        Text("Production requires HTTPS. Debug builds can use trusted LAN HTTP with the backend development exception enabled.", style = MaterialTheme.typography.bodySmall)
         Text("Groq credentials stay on the backend. The app never asks for or stores a Groq key.", style = MaterialTheme.typography.bodySmall)
-        Button(onClick = sync, enabled = !state.busy) { Text("Save / sync all settings") }
-        OutlinedButton(onClick = load, enabled = !state.busy) { Text("Load backend settings") }
-        Text("Preferences save locally immediately; sync stores the profile on this device's backend namespace.", style = MaterialTheme.typography.bodySmall)
-        HorizontalDivider()
-        Text("Storage, export and deletion", style = MaterialTheme.typography.titleMedium)
-        Text("Structured memory has a shared 1 GB backend budget. The Memory screen shows live usage, all five collections, JSON export and confirmed deletion.")
-        if (state.storage.has("budget_bytes")) Text("Device: ${state.storage.optLong("device_bytes")} bytes. Shared: ${state.storage.optLong("shared_used_bytes")} / ${state.storage.optLong("budget_bytes")} bytes.")
-        Button(onClick = openMemory) { Text("Manage memory and storage") }
-        Text("Privacy and permissions", style = MaterialTheme.typography.titleMedium)
-        val notifications = Build.VERSION.SDK_INT < 33 || permissionGranted(activity, Manifest.permission.POST_NOTIFICATIONS)
-        Text("Notifications: ${if (notifications) "permitted by Android" else "not permitted"}. Awake is a status notification, not a continuous service.")
-        OutlinedButton(onClick = { activity.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:${activity.packageName}"))) }) { Text("Open Android app permissions") }
-        Text("Automatic memory saves only narrow non-sensitive assertions. L5 requires explicit confirmation. No voice, screen capture, camera or proactive scheduling is running.", style = MaterialTheme.typography.bodySmall)
+        Button(onClick = sync, enabled = !state.busy) { Text("Save settings on this phone") }
+        OutlinedButton(onClick = load, enabled = !state.busy) { Text("Reload local settings") }
+        Text("Preferences save locally and are used for your chat requests.", style = MaterialTheme.typography.bodySmall)
         ManagementStatus(state)
+        }
     }
 }

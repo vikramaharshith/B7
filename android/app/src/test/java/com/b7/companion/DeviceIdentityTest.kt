@@ -49,4 +49,26 @@ class DeviceIdentityTest {
         }
         assertTrue(data.isEmpty())
     }
+
+    @Test fun cloudEnrollmentReturnsBackendFingerprintWithoutReplacingIdentity() {
+        val data = mutableMapOf<String, String>()
+        val prefs = preferences(data)
+        val lan = "http://192.168.4.23:8000"
+        DeviceIdentity.getOrCreate(prefs, lan)
+        val token = "A".repeat(43)
+        data[data.keys.single()] = token
+        val target = "https://b7.example.net"
+        val fingerprint = "fbcf32593cc08996d1cb07ffe5294ced0498a6f964695bc3350bb19fb55d3e35"
+        assertEquals(fingerprint, DeviceIdentity.prepareCloud(prefs, target, lan))
+        assertEquals(fingerprint, DeviceIdentity.prepareCloud(prefs, target))
+        assertEquals(token, DeviceIdentity.getOrCreate(prefs, target))
+        assertEquals(token, DeviceIdentity.getOrCreate(prefs, lan))
+        assertThrows(IllegalArgumentException::class.java) {
+            DeviceIdentity.prepareCloud(prefs, "http://b7.example.net", lan)
+        }
+        val other = "https://other.example.net"
+        val prior = DeviceIdentity.getOrCreate(prefs, other)
+        assertThrows(ChatException::class.java) { DeviceIdentity.prepareCloud(prefs, other, lan) }
+        assertEquals(prior, DeviceIdentity.getOrCreate(prefs, other))
+    }
 }

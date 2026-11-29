@@ -5,7 +5,6 @@ import android.content.SharedPreferences
 import android.net.Uri
 import android.os.Handler
 import android.os.Looper
-import android.provider.DocumentsContract
 import androidx.compose.runtime.*
 import androidx.lifecycle.ViewModel
 import java.util.concurrent.Executors
@@ -42,6 +41,12 @@ class ManagementState : ViewModel() {
     private val main = Handler(Looper.getMainLooper())
     @Volatile private var cleared = false
     private var backend = ""
+    private var phoneStore: (() -> PhoneMemoryStore)? = null
+    var automaticPaused by mutableStateOf(false); private set
+
+    internal fun usePhoneMemory(source: () -> PhoneMemoryStore) {
+        phoneStore = source
+    }
 
     fun bind(address: String) {
         if (backend != address) {
@@ -51,35 +56,33 @@ class ManagementState : ViewModel() {
         }
     }
 
-    private fun launch(address: String, prefs: SharedPreferences, action: (String) -> JSONObject,
-                       failed: (Throwable) -> Unit = {}, done: (JSONObject) -> Unit = {}) {
+    private fun launch(address: String, action: () -> JSONObject, done: (JSONObject) -> Unit = {}) {
         if (busy) return
         bind(address)
         busy = true; error = ""; status = ""
         worker.execute {
-            val result = runCatching {
-                val token = DeviceIdentity.getOrCreate(prefs, address)
-                ManagementApi.register(address, token)
-                action(token)
-            }
-            result.exceptionOrNull()?.let { failed(it) }
+            val result = runCatching(action)
             main.post {
                 if (!cleared) {
                     if (backend == address) result.onSuccess {
                         try { done(it) } catch (_: Exception) { error = "Invalid backend response. Check the backend address and refresh." }
-                    }.onFailure { error = it.message?.take(350) ?: "Request failed. Check the backend connection." }
+                    }.onFailure {
+                        error = when (it) {
+                            is android.database.sqlite.SQLiteFullException -> "Local memory is full. Existing records were preserved."
+                            is ChatException -> it.message.orEmpty()
+                            else -> "Could not verify the result. Refresh Memory before retrying."
+                        }
+                    }
                     busy = false
                 }
             }
         }
     }
 
-    private fun page(address: String, token: String, selected: Int?, search: String, start: Int): JSONObject {
-        val body = JSONObject().put("query", search).put("offset", start).put("limit", 25)
-        if (selected != null) body.put("level", selected)
-        return JSONObject().put("page", ManagementApi.request(address, token, "/memory/search", "POST", body))
-            .put("storage", ManagementApi.request(address, token, "/memory/storage"))
-    }
+    private fun local(): PhoneMemoryStore = checkNotNull(phoneStore) { "On-device memory is unavailable." }.invoke()
+
+    private fun page(selected: Int?, search: String, start: Int): JSONObject =
+        local().let { it.page(selected, search, start).put("automatic_paused", it.blocked()) }
 
     internal fun applyPage(result: JSONObject) {
         val p = result.getJSONObject("page")
@@ -87,24 +90,28 @@ class ManagementState : ViewModel() {
         items = (0 until array.length()).map { array.getJSONObject(it) }
         total = p.getInt("total"); offset = p.getInt("offset"); counts = p.getJSONObject("counts"); storage = result.getJSONObject("storage")
         diagnostics = p.optJSONObject("diagnostics")
+        automaticPaused = result.optBoolean("automatic_paused")
         MemoryTrace.event("management_received", diagnostics, items.size)
     }
 
     fun refresh(address: String, prefs: SharedPreferences, start: Int = 0) {
         val selected = level; val search = query
-        launch(address, prefs, { page(address, it, selected, search, start) }) { applyPage(it); status = "Memory refreshed." }
+        launch(address, { page(selected, search, start) }) { applyPage(it); status = "Memory on this phone." }
     }
 
     fun open(address: String, prefs: SharedPreferences, id: Int) {
-        launch(address, prefs, { ManagementApi.request(address, it, "/memory/$id") }) { detail = it }
+        launch(address, { local().detail(id) }) { detail = it }
     }
     fun close() { detail = null }
 
     fun mutate(address: String, prefs: SharedPreferences, path: String, method: String, body: JSONObject?, changed: () -> Unit) {
         val selected = level; val search = query
-        launch(address, prefs, { token ->
-            val result = ManagementApi.request(address, token, path, method, body)
-            page(address, token, selected, search, 0).put("result", result)
+        launch(address, {
+            val text = body?.optString("text").orEmpty()
+            if (text.isNotEmpty() && DeviceIdentity.containsCapability(prefs, text))
+                throw ChatException("Private device credentials cannot be saved.")
+            val result = local().manage(path, method, body ?: JSONObject())
+            page(selected, search, 0).put("result", result)
         }) {
             applyPage(it)
             val result = it.getJSONObject("result")
@@ -114,22 +121,45 @@ class ManagementState : ViewModel() {
     }
 
     fun sync(address: String, prefs: SharedPreferences, settings: AppSettings) {
-        launch(address, prefs, { ManagementApi.request(address, it, "/settings", "PUT", settings.toJson()) }) { status = "Settings saved on device and backend." }
+        launch(address, { settings.save(prefs); JSONObject() }) { status = "Settings saved on this phone." }
     }
     fun loadSettings(address: String, prefs: SharedPreferences, loaded: (AppSettings) -> Unit) {
-        launch(address, prefs, { ManagementApi.request(address, it, "/settings") }) { loaded(AppSettings.fromJson(it)); status = "Backend settings loaded and saved on device." }
+        launch(address, { AppSettings.load(prefs).toJson() }) { loaded(AppSettings.fromJson(it)); status = "Settings loaded from this phone." }
     }
-    fun export(address: String, prefs: SharedPreferences, resolver: ContentResolver, uri: Uri) {
-        launch(address, prefs, { token ->
-            try {
-                resolver.openOutputStream(uri, "wt")?.use { ManagementApi.export(address, token, it) }
-                    ?: throw ChatException("Could not open the selected export document.")
-            } catch (ex: Exception) {
-                try { DocumentsContract.deleteDocument(resolver, uri) } catch (_: Exception) { }
-                throw ex
-            }
+
+    fun export(address: String, resolver: ContentResolver, uri: Uri, backup: Boolean = false) {
+        launch(address, {
+            val stream = resolver.openOutputStream(uri, "wt") ?: throw ChatException("Could not open the selected document.")
+            stream.bufferedWriter(Charsets.UTF_8).use { local().writeExport(it, backup) }
             JSONObject()
-        }, failed = { try { DocumentsContract.deleteDocument(resolver, uri) } catch (_: Exception) { } }) { status = "JSON exported to the selected document." }
+        }) {
+            status = if (backup) "Recovery file saved. Keep it private." else "JSON exported to the selected document."
+        }
+    }
+
+    fun migrate(address: String, prefs: SharedPreferences, changed: () -> Unit) {
+        val selected = level
+        launch(address, {
+            val token = DeviceIdentity.getOrCreate(prefs, address)
+            val count = ManagementApi.migrate(address, token, local())
+            page(selected, "", 0).put("imported", count)
+        }) { applyPage(it); changed(); status = "Imported " + it.getInt("imported") + " records. The backend copy was preserved." }
+    }
+
+    fun restore(address: String, resolver: ContentResolver, uri: Uri, changed: () -> Unit) {
+        val selected = level
+        launch(address, {
+            val source = resolver.openInputStream(uri) ?: throw ChatException("Could not open the selected recovery file.")
+            val count = source.bufferedReader(Charsets.UTF_8).use { local().importFrom(it, expectedOwner = null) }
+            page(selected, "", 0).put("imported", count)
+        }) { applyPage(it); changed(); status = "Restored " + it.getInt("imported") + " records." }
+    }
+
+    fun resumeAutomatic(address: String) {
+        val selected = level
+        launch(address, { local().resumeAutomatic(); page(selected, "", 0) }) {
+            applyPage(it); status = "Automatic saving resumed."
+        }
     }
     override fun onCleared() { cleared = true; worker.shutdownNow(); main.removeCallbacksAndMessages(null) }
 }

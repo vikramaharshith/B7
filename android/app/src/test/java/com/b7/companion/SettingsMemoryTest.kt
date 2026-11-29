@@ -58,7 +58,30 @@ class SettingsMemoryTest {
     }
     @Test fun sixFunctionalDestinationsAreStable() {
         assertEquals(listOf("Chat", "Memory", "Personality", "Behavior", "Voice & Vision", "Settings"), Destination.entries.map { it.label })
+        assertEquals(listOf(Destination.CHAT, Destination.MEMORY, Destination.SETTINGS), primaryDestinations)
         assertEquals(5, MEMORY_LEVELS.size)
+    }
+
+    @Test fun draftsStayOnTheSelectedBackendUntilRetentionEnds() {
+        val prefs = TestPreferences()
+        val now = 100_000_000L
+        val context = "chat-" + "a".repeat(32)
+        val turns = listOf(HistoryTurn(ChatMessage("user", "Question"), now, true),
+            HistoryTurn(ChatMessage("assistant", "Answer"), now, true))
+        HistoryCache.setDraftRetention(prefs, true)
+        HistoryCache.save(prefs, "https://one.example", "24h", context, turns, now)
+        HistoryCache.saveDraft(prefs, "https://one.example", "24h", "One draft", now)
+        HistoryCache.saveDraft(prefs, "https://other.example", "7d", "Other draft", now)
+        HistoryCache.saveDraft(prefs, "https://session.example", "session", "Session draft", now)
+        assertEquals("One draft", HistoryCache.loadDraft(prefs, "https://one.example", "24h", now))
+        assertEquals("Other draft", HistoryCache.loadDraft(prefs, "https://other.example", "7d", now))
+        assertNull(HistoryCache.loadDraft(prefs, "https://session.example", "24h", now))
+        assertNull(HistoryCache.loadDraft(prefs, "https://one.example", "24h", now + 86_400_000L))
+        HistoryCache.saveDraft(prefs, "https://one.example", "24h", " ", now)
+        assertNull(HistoryCache.loadDraft(prefs, "https://one.example", "24h", now))
+        HistoryCache.setDraftRetention(prefs, false)
+        assertNull(HistoryCache.loadDraft(prefs, "https://other.example", "7d", now))
+        assertEquals(turns, HistoryCache.load(prefs, "https://one.example", "24h", now)!!.turns)
     }
 
     @Test fun allSettingsPersistAndRoundTripServerShape() {

@@ -10,7 +10,8 @@ import java.net.URL
 
 data class ChatMessage(val role: String, val content: String)
 data class ChatReply(val text: String, val mode: String, val resetHistory: Boolean = false, val historyAllowed: Boolean = false,
-                     val memoryId: Int? = null, val memoryLevel: Int? = null, val databaseFingerprint: String? = null)
+                     val memoryId: Int? = null, val memoryLevel: Int? = null, val databaseFingerprint: String? = null,
+                     val proposals: JSONArray? = null, val recallTerms: JSONArray? = null)
 class ChatException(message: String) : IOException(message)
 
 /** Android's built-in HTTP/JSON support; no networking library or device credentials. */
@@ -50,7 +51,7 @@ object ChatApi {
             val errors = detail as? JSONArray ?: return fallback
             val fields = setOf("message", "history", "role", "content", "personality", "humor", "sarcasm",
                 "friendliness", "directness", "response_length", "conversation_id", "behavior",
-                "natural_style", "follow_up_frequency", "verbosity", "history_retention")
+                "natural_style", "follow_up_frequency", "verbosity", "history_retention", "phone_memory")
             val descriptions = (0 until minOf(errors.length(), 3)).mapNotNull { index ->
                 val error = errors.optJSONObject(index) ?: return@mapNotNull null
                 val loc = error.optJSONArray("loc") ?: return@mapNotNull null
@@ -99,7 +100,8 @@ object ChatApi {
     fun send(
         baseUrl: String, message: String, history: List<ChatMessage>,
         personality: PersonalityPreferences = PersonalityPreferences(),
-        deviceToken: String? = null, conversationId: String? = null, behavior: JSONObject? = null
+        deviceToken: String? = null, conversationId: String? = null, behavior: JSONObject? = null,
+        phoneRecords: JSONArray? = null, phoneWrites: Boolean = true
     ): ChatReply {
         require((deviceToken == null && conversationId == null) ||
             (deviceToken?.matches(Regex("[A-Za-z0-9_-]{43}")) == true &&
@@ -118,6 +120,7 @@ object ChatApi {
             .put("personality", personality.toJson())
         if (conversationId != null) payload.put("conversation_id", conversationId)
         if (behavior != null) payload.put("behavior", behavior)
+        if (phoneRecords != null) payload.put("phone_memory", JSONObject().put("records", phoneRecords).put("allow_writes", phoneWrites))
         val connection = endpoint.openConnection() as HttpURLConnection
         try {
             connection.requestMethod = "POST"
@@ -137,6 +140,7 @@ object ChatApi {
             when (status) {
                 in 200..299 -> Unit
                 400 -> throw ChatException("Backend rejected the chat request. Check that B7 and the backend are up to date.")
+                409 -> throw ChatException("This backend requires the updated on-device memory protocol.")
                 422 -> throw ChatException(validationError(connection))
                 429 -> throw ChatException("Too many requests. Try again shortly.")
                 401 -> throw ChatException("Device identity rejected. Check the backend address.")
@@ -159,6 +163,14 @@ object ChatApi {
             if (text.isNullOrBlank() || mode !in listOf("demo", "groq")) {
                 MemoryTrace.chat(requestId, "parse_error", status)
                 throw ChatException("Invalid backend response. Check the backend address.")
+            }
+            if (phoneRecords != null) {
+                val memory = response.optJSONObject("phone_memory")
+                    ?: throw ChatException("Restart the updated backend to use on-device memory.")
+                val safeReply = if (text in listOf("Memory saved.", "Permanent memory saved.", "Memory corrected.", "Memory forgotten."))
+                    "No memory change was confirmed on this phone." else text
+                return ChatReply(safeReply, mode, response.optBoolean("reset_history"), response.optBoolean("history_allowed"),
+                    proposals = memory.optJSONArray("proposals"), recallTerms = memory.optJSONArray("recall_terms"))
             }
             val receipt = response.optJSONObject("memory_write")
             val requiresReceipt = text in listOf("Memory saved.", "Permanent memory saved.", "Memory corrected.")

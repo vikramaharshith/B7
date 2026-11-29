@@ -2,8 +2,13 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
-    <application android:label="B7" android:theme="@android:style/Theme.Material.Light.NoActionBar"
-        android:usesCleartextTraffic="true" android:allowBackup="false">
+    <uses-permission android:name="android.permission.RECORD_AUDIO" />
+    <queries>
+        <intent><action android:name="android.speech.RecognitionService" /></intent>
+        <intent><action android:name="android.intent.action.TTS_SERVICE" /></intent>
+    </queries>
+    <application android:label="B7" android:theme="@style/Theme.B7"
+        android:usesCleartextTraffic="${b7Cleartext}" android:allowBackup="false">
         <!-- Local-network HTTP is for development ONLY; production must use HTTPS. -->
         <activity android:name=".MainActivity" android:exported="true">
             <intent-filter>

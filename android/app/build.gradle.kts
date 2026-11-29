@@ -13,8 +13,10 @@ android {
         versionCode = 1
         versionName = "0.1.0"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+        manifestPlaceholders["b7Cleartext"] = "false"
     }
     buildTypes {
+        getByName("debug") { manifestPlaceholders["b7Cleartext"] = "true" }
         getByName("release") { isMinifyEnabled = false }
     }
     compileOptions {

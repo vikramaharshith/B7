@@ -55,4 +55,15 @@ object ManagementApi {
             c.inputStream.use { it.copyTo(destination, 8192) }
         } finally { c.disconnect() }
     }
+
+    internal fun migrate(base: String, token: String, store: PhoneMemoryStore): Int {
+        val c = connection(base, token, "/memory/migration", "GET")
+        try {
+            c.setRequestProperty("Accept", "application/x-ndjson")
+            check(c, token)
+            return c.inputStream.bufferedReader(Charsets.UTF_8).use {
+                store.importFrom(it, DeviceIdentity.ownerFingerprint(token))
+            }
+        } finally { c.disconnect() }
+    }
 }
