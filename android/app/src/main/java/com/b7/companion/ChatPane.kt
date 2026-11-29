@@ -49,6 +49,7 @@ internal fun ChatPane(chat: ChatState, awake: Boolean, address: String, settings
     BoxWithConstraints(Modifier.fillMaxSize()) {
     val composerLimit = maxHeight * 0.5f
     Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        WakeServerControl(address)
         if (chat.mode == "demo") {
             Text("Demo mode", style = MaterialTheme.typography.labelLarge,
                 color = MaterialTheme.colorScheme.secondary, modifier = Modifier.padding(top = 6.dp))
@@ -155,6 +156,31 @@ internal fun ChatPane(chat: ChatState, awake: Boolean, address: String, settings
             }
         }
     }
+    }
+}
+
+@Composable
+private fun WakeServerControl(address: String) {
+    var status by remember(address) { mutableStateOf(HealthStatus.IDLE) }
+    LaunchedEffect(address, status) {
+        if (status == HealthStatus.WAKING) {
+            val baseUrl = try {
+                ChatApi.normalizeBaseUrl(address)
+            } catch (_: IllegalArgumentException) {
+                status = HealthStatus.UNAVAILABLE
+                return@LaunchedEffect
+            }
+            status = BackendHealth.check(baseUrl)
+        }
+    }
+
+    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        OutlinedButton(
+            enabled = status != HealthStatus.WAKING,
+            onClick = { if (status != HealthStatus.WAKING) status = HealthStatus.WAKING },
+        ) { Text("Wake Server") }
+        Text(status.label, Modifier.weight(1f).semantics { liveRegion = LiveRegionMode.Polite },
+            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
 }
 
