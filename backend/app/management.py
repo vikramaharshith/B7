@@ -48,6 +48,8 @@ def require_private_transport(request: Request):
 def authenticate(request: Request, authorization: str | None, *, allow_new=False) -> tuple[object, str, str]:
     # A namespace/device ID is never accepted as authentication. Possession of the
     # high-entropy secret is required, and it must already own a registered store.
+    if request.app.state.phone_memory_only:
+        raise HTTPException(404, "Legacy memory routes are disabled on this backend.")
     if not authorization or not authorization.startswith("Bearer "):
         raise HTTPException(401, "Private device authorization required.", headers={"WWW-Authenticate": "Bearer"})
     token = authorization[7:]

@@ -64,6 +64,11 @@ instructions require a Groq key on the phone.
 See [Settings and memory management](backend/MANAGEMENT.md) for the functional
 controls, device authorization, retention behavior, export, and verification steps.
 
+For deployment independent of a laptop, see the [cloud deployment guide](backend/DEPLOYMENT.md)
+for Railway setup, HTTPS enrollment, SQLite migration, backups, and rollback.
+For Android-local memory and migration without cloud storage, see
+[Phone-owned memory](backend/PHONE_MEMORY.md).
+
 Use the backend's base address, such as `http://192.168.1.20:8000`, without
 `/chat` or `/health`. Save validates and persists it; unsaved edits do not change
 the active connection. On a physical phone, `localhost` refers to the phone,

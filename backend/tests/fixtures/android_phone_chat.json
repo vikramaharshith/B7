@@ -1,0 +1,33 @@
+{
+  "message": "What do I make from driftwood?",
+  "history": [
+    {"role": "user", "content": "Hello"},
+    {"role": "assistant", "content": "Hi"}
+  ],
+  "personality": {
+    "humor": 2,
+    "sarcasm": 1,
+    "friendliness": 3,
+    "directness": 3,
+    "response_length": "concise"
+  },
+  "conversation_id": "chat-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+  "behavior": {
+    "natural_style": true,
+    "follow_up_frequency": "rare",
+    "verbosity": "personality",
+    "history_retention": "session"
+  },
+  "phone_memory": {
+    "records": [
+      {
+        "id": 7,
+        "revision": 2,
+        "text": "I make small sculptures from driftwood.",
+        "category": "project",
+        "level": 3
+      }
+    ],
+    "allow_writes": true
+  }
+}

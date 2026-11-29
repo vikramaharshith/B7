@@ -27,6 +27,7 @@ memory_exports/
 *.sqlite-*
 *.sqlite3
 *.sqlite3-*
+*.b7-backup.zip
 *.log
 *.log.*
 logs/

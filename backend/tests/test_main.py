@@ -15,6 +15,49 @@ def android_payload():
     return json.loads((Path(__file__).parent / "fixtures/android_chat.json").read_text())
 
 
+def phone_payload(allow_writes):
+    payload = json.loads((Path(__file__).parent / "fixtures/android_phone_chat.json").read_text())
+    if not allow_writes:
+        payload["phone_memory"] = {"records": [], "allow_writes": False}
+    return payload
+
+
+@pytest.mark.parametrize("phone_only", [False, True])
+@pytest.mark.parametrize("allow_writes", [False, True])
+def test_android_phone_contract_accepts_memory_on_and_off(phone_only, allow_writes, monkeypatch):
+    monkeypatch.delenv("GROQ_API_KEY", raising=False)
+    monkeypatch.setitem(app.state._state, "phone_memory_only", phone_only)
+    # Fail if the phone request attempts to use a legacy SQLite service.
+    monkeypatch.setitem(app.state._state, "memory", None)
+    response = client.post("/chat", json=phone_payload(allow_writes), headers={"X-B7-Device-Token": "a" * 43})
+    assert response.status_code == 200, response.json()
+    assert response.json()["phone_memory"] == {"proposals": [], "recall_terms": []}
+    assert "memory_write" not in response.json()
+
+
+@pytest.mark.parametrize("allow_writes", [False, True])
+def test_pre_phone_memory_backend_rejects_the_android_wire_request(allow_writes):
+    from fastapi import FastAPI
+    from pydantic import ConfigDict, create_model
+    from app.main import ChatRequest
+
+    legacy_request = create_model("PrePhoneChatRequest", __config__=ConfigDict(extra="forbid"),
+        **{name: (field.annotation, field) for name, field in ChatRequest.model_fields.items() if name != "phone_memory"})
+    legacy_app = FastAPI()
+
+    @legacy_app.post("/chat")
+    def legacy_chat(request: legacy_request):
+        return {"mode": "demo", "reply": request.message}
+
+    legacy_client = TestClient(legacy_app)
+    assert legacy_client.post("/chat", json=android_payload()).status_code == 200
+    result = legacy_client.post("/chat", json=phone_payload(allow_writes))
+    assert result.status_code == 422
+    error, = result.json()["detail"]
+    assert error["loc"] == ["body", "phone_memory"]
+    assert error["type"] == "extra_forbidden"
+
+
 def test_full_android_hello_contract(tmp_path, monkeypatch):
     monkeypatch.delenv("GROQ_API_KEY", raising=False)
     monkeypatch.setitem(app.state._state, "memory", ChatMemory(tmp_path / "memory"))
@@ -63,7 +106,7 @@ def test_hello_can_fail_validation_for_fields_other_than_message(field, value, l
 
 def test_health(monkeypatch):
     monkeypatch.delenv("GROQ_API_KEY", raising=False)
-    assert client.get("/health").json() == {"status": "ok", "mode": "demo"}
+    assert client.get("/health").json() == {"status": "ok", "mode": "demo", "phone_memory_protocol": 1}
 
 def test_demo_chat(monkeypatch):
     monkeypatch.delenv("GROQ_API_KEY", raising=False)

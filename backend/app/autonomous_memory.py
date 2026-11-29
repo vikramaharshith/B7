@@ -154,7 +154,7 @@ def recall_terms(raw, message):
         return ()
 
 
-def instructions(records, message, *, allow_recall):
+def instructions(records, message, *, allow_recall, write_authority="Python", allow_writes=True):
     # Small current device projection; no evidence history, credentials or owner ID.
     references = [{"id": r.id, "revision": r.revision, "fact": r.fact,
                    "category": r.category} for r in records]
@@ -162,7 +162,9 @@ def instructions(records, message, *, allow_recall):
         "\nWrite your natural conversational reply as ordinary text, preserving the requested personality. "
         "Do NOT wrap the reply in JSON. After the complete reply, start a new line for the internal memory footer "
         "<b7-memory>{\"proposals\":[...]}</b7-memory>. The footer is separate from the user reply. "
-        "Never claim a memory operation succeeded; only Python can confirm writes. "
+        f"Never claim a memory operation succeeded; only {write_authority} can confirm writes. "
+        + ("" if allow_writes else "Automatic writing is paused. Use NONE; do not propose a SAVE or UPDATE. ")
+        +
         "Select zero to four useful, durable, non-sensitive personal assertions from the "
         "CURRENT user message, id 'current'. Use NONE alone when nothing merits memory. "
         "Do not save ordinary chatter, questions, temporary situations, hypothetical or "
